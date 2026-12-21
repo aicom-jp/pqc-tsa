@@ -1,0 +1,60 @@
+# 試験用の設定。鍵と証明書は scripts/make-test-ca.sh で作る（本番には使わない）。
+# ポリシー OID は、実証用のダミーの値（0.1.2.x）を使う。本番の OID は PEN を確かめてから割り当てる。
+# 2.25（UUID）の OID は、const-oid が 32 ビットを超える数を扱えないため使えない。
+
+[tsa]
+default_policy = "0.1.2.1.2"  # ML-DSA-87（ポリシーを指定しない要求に使う）
+accuracy_ms = 1000
+# 方式やハッシュを止めるとき。止めた方式のポリシーは unacceptedPolicy、ハッシュは badAlg で拒否する。
+# 設定は起動のたびに読むので、書き換えれば次から効く
+# disabled_algorithms = ["ml-dsa-44"]
+# disabled_hashes = ["SHA-256"]
+
+[serial]
+state_file = "../target/tsa-run/serial.state"
+registry_file = "../target/tsa-run/serial.registry"
+reserve = 10000
+
+[[policy]]
+oid = "0.1.2.1.1"
+algorithm = "ml-dsa-65"
+key = "../testdata/pki/mldsa/tsa-65.p8"
+cert = "../testdata/pki/mldsa/tsa-65.der"
+chain = ["../testdata/pki/mldsa/inter.der"]   # TSA 証明書の発行元から順に、ルートの直下まで
+root = "../testdata/pki/mldsa/root.der"       # 書けば起動時に連なり（名前と署名）を確かめる
+# certReq=true のときに入れる証明書：tsa（TSA 証明書だけ）、chain（＋中間 CA。既定）、root（＋ルート）
+include_certs = "chain"
+# TSTInfo の tsa（TSA 名）を入れるか（既定は入れない）。入れると TSA 証明書の subject がそのまま入る
+tsa_name = true
+
+[[policy]]
+oid = "0.1.2.1.2"
+algorithm = "ml-dsa-87"
+key = "../testdata/pki/mldsa/tsa-87.p8"
+cert = "../testdata/pki/mldsa/tsa-87.der"
+chain = ["../testdata/pki/mldsa/inter.der"]
+
+[[policy]]
+oid = "0.1.2.1.3"
+algorithm = "ml-dsa-44"
+key = "../testdata/pki/mldsa/tsa-44.p8"
+cert = "../testdata/pki/mldsa/tsa-44.der"
+chain = ["../testdata/pki/mldsa/inter.der"]
+
+# SignerInfo の digestAlgorithm をポリシーで選ぶ例（ML-DSA だけ。既定は SHA-512）。
+# RFC 9882 3.3 節の表 1 の強さ（65 は 384 ビット以上、87 は 512 ビット）を満たさないものは起動しない
+[[policy]]
+oid = "0.1.2.6.1"
+algorithm = "ml-dsa-65"
+key = "../testdata/pki/mldsa/tsa-65.p8"
+cert = "../testdata/pki/mldsa/tsa-65.der"
+chain = ["../testdata/pki/mldsa/inter.der"]
+digest = "SHAKE256"
+
+[[policy]]
+oid = "0.1.2.6.2"
+algorithm = "ml-dsa-87"
+key = "../testdata/pki/mldsa/tsa-87.p8"
+cert = "../testdata/pki/mldsa/tsa-87.der"
+chain = ["../testdata/pki/mldsa/inter.der"]
+digest = "SHA3-512"

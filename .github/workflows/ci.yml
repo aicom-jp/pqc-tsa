@@ -1,0 +1,58 @@
+# 自動の確かめ。プッシュとプルリクエストのたびと、毎日 1 回（依存の新しい勧告のため）動かす。
+# FIPS 版（--features fips）は Go と CMake が要るので、ここでは確かめない。
+# OpenSSL・Bouncy Castle との相互運用（scripts/interop-*.sh）も、ここでは動かさない。
+name: ci
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 21 * * *" # 毎日 6:00（日本時間）
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: 書式と静的解析
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --features slh-dsa -- -D warnings
+
+  test:
+    name: 試験（${{ matrix.os }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace --features slh-dsa
+      - name: 疑似 HSM（pqhsm）での HSM の試験
+        shell: bash
+        run: bash scripts/hsm-test-pqhsm.sh --features slh-dsa
+
+  deps:
+    name: 依存の検査
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo audit
+        run: |
+          cargo install cargo-audit --locked --version 0.23.0
+          cargo audit

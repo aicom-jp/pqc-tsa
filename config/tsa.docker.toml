@@ -1,0 +1,37 @@
+# コンテナ用の設定の例（docs/docker.md）。鍵と証明書は試験用（testdata/pki）を /etc/pqctsa/pki にマウントして使う。
+# 本番には使わない。自分の鍵と証明書を使うときは、パスを書き換え、同じようにマウントする。
+
+[tsa]
+default_policy = "0.1.2.1.2"  # ML-DSA-87（既定）
+accuracy_ms = 1000
+
+[serial]
+# 採番の状態はボリューム（/var/lib/pqctsa）に置く。最初に serial-init が要る
+state_file = "/var/lib/pqctsa/serial.state"
+registry_file = "/var/lib/pqctsa/serial.registry"
+
+[[policy]]
+oid = "0.1.2.1.1"
+algorithm = "ml-dsa-65"
+key = "/etc/pqctsa/pki/mldsa/tsa-65.p8"
+cert = "/etc/pqctsa/pki/mldsa/tsa-65.der"
+chain = ["/etc/pqctsa/pki/mldsa/inter.der"]
+root = "/etc/pqctsa/pki/mldsa/root.der"
+tsa_name = true
+
+[[policy]]
+oid = "0.1.2.1.2"
+algorithm = "ml-dsa-87"
+key = "/etc/pqctsa/pki/mldsa/tsa-87.p8"
+cert = "/etc/pqctsa/pki/mldsa/tsa-87.der"
+chain = ["/etc/pqctsa/pki/mldsa/inter.der"]
+
+[[policy]]
+oid = "0.1.2.1.4"
+algorithm = "slh-dsa-sha2-128s"
+key = "/etc/pqctsa/pki/slhdsa/tsa-128s.p8"
+cert = "/etc/pqctsa/pki/slhdsa/tsa-128s.der"
+
+# 検証データ（CA・TSA の証明書と CRL）を GET /pki/<ファイル名> で配る。使うときはフォルダをマウントする
+# [publish]
+# dir = "/etc/pqctsa/publish"

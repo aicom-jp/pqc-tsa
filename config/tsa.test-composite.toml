@@ -1,0 +1,34 @@
+# コンポジット（RFC 10073 / RFC 10082）の試験用の設定。鍵と証明書は scripts/make-test-composite.sh で作る。
+# 鍵ファイルのコンポジットは試験用（本番は HSM の鍵）。
+
+[tsa]
+default_policy = "0.1.2.2.3"  # MLDSA87-ECDSA-P384-SHA512（既定の曲線は P-384 以上）
+accuracy_ms = 1000
+# P-256・brainpoolP256r1・Ed25519 を含むコンポジットは既定で使えない。
+# 相互運用試験のため、MLDSA65-ECDSA-P256-SHA512 だけを明示的に有効にする
+enable_algorithms = ["MLDSA65-ECDSA-P256-SHA512"]
+
+[serial]
+state_file = "../target/tsa-run-composite/serial.state"
+registry_file = "../target/tsa-run-composite/serial.registry"
+
+[[policy]]
+oid = "0.1.2.2.1"
+algorithm = "MLDSA44-RSA2048-PSS-SHA256"
+key = "../testdata/pki/composite/MLDSA44-RSA2048-PSS-SHA256.p8"
+cert = "../testdata/pki/composite/MLDSA44-RSA2048-PSS-SHA256.der"
+chain = ["../testdata/pki/mldsa/inter.der"]
+
+[[policy]]
+oid = "0.1.2.2.2"
+algorithm = "MLDSA65-ECDSA-P256-SHA512"
+key = "../testdata/pki/composite/MLDSA65-ECDSA-P256-SHA512.p8"
+cert = "../testdata/pki/composite/MLDSA65-ECDSA-P256-SHA512.der"
+chain = ["../testdata/pki/mldsa/inter.der"]
+
+[[policy]]
+oid = "0.1.2.2.3"
+algorithm = "MLDSA87-ECDSA-P384-SHA512"
+key = "../testdata/pki/composite/MLDSA87-ECDSA-P384-SHA512.p8"
+cert = "../testdata/pki/composite/MLDSA87-ECDSA-P384-SHA512.der"
+chain = ["../testdata/pki/mldsa/inter.der"]

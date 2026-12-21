@@ -1,0 +1,53 @@
+# 依存クレートの検査。cargo deny check で使う。scripts/check-deps.sh からも動かす。
+# 自分のクレートのライセンスは MIT OR Apache-2.0。依存のライセンスはどれもこれと矛盾しない。
+
+[graph]
+# slh-dsa などの任意の機能の依存も検査する
+all-features = true
+
+[advisories]
+# RustSec の勧告。脆弱性・取り下げ（yanked）は失敗にする。保守終了（unmaintained）も知らせる
+db-urls = ["https://github.com/RustSec/advisory-db"]
+yanked = "deny"
+unmaintained = "all"
+ignore = []
+
+[licenses]
+# 依存のライセンスとして認めるもの（いま使っているものだけ）。
+# r-efi は MIT・Apache-2.0・LGPL-2.1-or-later の選択式で、MIT と Apache-2.0 を使うので LGPL は入れない
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-3-Clause",
+  "CC0-1.0",
+  "ISC",
+  "MIT",
+  "MIT-0",
+  "Unicode-3.0",
+  "Unlicense",
+]
+confidence-threshold = 0.93
+
+# 例外：FIPS 版を試すときだけ使う aws-lc-fips-sys（feature の fips）は OpenSSL License を含む。
+# ふつうのビルドの aws-lc-sys には含まれない。FIPS 版で配るときは、OpenSSL License の条件
+# （「OpenSSL Project が作ったソフトウェアを含む」の表示、「OpenSSL」の名前を宣伝に使わない）を守る。GPL のものとは一緒に配れない
+[[licenses.exceptions]]
+crate = "aws-lc-fips-sys"
+allow = ["OpenSSL"]
+
+[licenses.private]
+# 自分のクレート（pqctsa、pqhsm。publish = false）は検査しない
+ignore = true
+
+[bans]
+# 同じクレートの複数の版は知らせるだけにする（windows-sys など、避けられないものがある）
+multiple-versions = "warn"
+wildcards = "deny"
+# 自分のクレートどうしの path の依存（pqctsa → mldsa-lc）は版を書かない。どれも publish = false なので認める
+allow-wildcard-paths = true
+
+[sources]
+# crates.io 以外（知らないレジストリ、git）からの依存は認めない
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

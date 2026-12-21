@@ -1,0 +1,99 @@
+[package]
+name = "pqctsa"
+version = "0.1.0"
+edition = "2024"
+# 確かめた Rust の版（これより古い版では、使っている機能がない）
+rust-version = "1.100"
+# crates.io には出さない
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+aws-lc-rs = "1.19"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+clap = { version = "4", features = ["derive"] }
+cms = "0.3.0-rc.2"
+const-oid = { version = "0.10", features = ["db"] }
+cryptoki = "0.12"
+cryptoki-sys = "0.5"
+der = { version = "0.8", features = ["derive", "oid", "alloc", "std"] }
+hex = "0.4"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio", "service", "server", "http1"] }
+# コンポジットの ML-DSA の成分（AWS-LC、ctx つき）
+mldsa-lc = { path = "mldsa-lc" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+shake = { version = "0.1", default-features = false }
+slh-dsa = { version = "0.2", optional = true, features = ["zeroize"] }
+spki = "0.8"
+time = { version = "0.3", features = ["formatting"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "sync", "signal"] }
+toml = "1"
+tower = { version = "0.5", default-features = false }
+x509-cert = { version = "0.3", features = ["pem"] }
+zeroize = "1"
+
+[workspace]
+members = [".", "pqhsm", "mldsa-lc"]
+# fuzz/ は nightly で動かす別のワークスペース
+exclude = ["fuzz"]
+
+# コードの規則。警告 0 を保つ：cargo clippy --workspace --all-targets --features slh-dsa -- -D warnings
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_qualifications = "warn"
+# 外から使う項目にはすべて説明を書く（A2）
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+# 厳しめの規則（pedantic）を基本にする。nursery（試行中の規則）は使わない
+pedantic = { level = "warn", priority = -1 }
+# 戻り値を使わないと意味がない関数には付けるが、すべての関数に #[must_use] を求めるのは過剰なので外す
+must_use_candidate = "allow"
+# pedantic の外から足す：消し忘れ・作りかけを残さない
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+# unsafe のブロックには、安全である理由（// SAFETY:）を必ず書く（A2）
+undocumented_unsafe_blocks = "warn"
+# 日本語の文は単語の間に空白がないため、識別子を `` で囲む規則（doc_markdown）は誤判定が多いので外す
+doc_markdown = "allow"
+# match の中で列挙型の値を短く書くための関数内の `use 列挙型::*` は読みやすさのために認める
+enum_glob_use = "allow"
+# 暗号の式（sk・pk・r・s など）や試験では短い・似た名前が慣用なので、名前の似かよい・1 文字の名前の規則は外す
+similar_names = "allow"
+many_single_char_names = "allow"
+# 対応表のような match は、同じ値でも行を分けた方が読みやすいので、同じ本体の腕をまとめる規則は外す
+match_same_arms = "allow"
+
+[lints]
+workspace = true
+
+[features]
+slh-dsa = ["dep:slh-dsa"]
+# 試し：aws-lc-rs を AWS-LC の FIPS 版（aws-lc-fips-sys）に切り替える。ビルドに Go と CMake が要る
+fips = ["aws-lc-rs/fips", "mldsa-lc/fips"]
+
+[dev-dependencies]
+# 試験で AWS-LC と別の実装（RustCrypto）と突き合わせる
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
+base64 = "0.23.1"
+pem-rfc7468 = { version = "1", features = ["alloc"] }
+
+# SLH-DSA（純 Rust）は最適化なしだと署名が遅く、試験に時間がかかるため依存だけ最適化する
+[profile.dev.package.slh-dsa]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.keccak]
+opt-level = 3
+[profile.dev.package.shake]
+opt-level = 3
+# SLH-DSA の総称型のコード（Sha2_256s などの具体化）は pqctsa の側でコンパイルされるので、pqctsa も最適化する。
+# 最適化しないと 192・256 の署名が 1 件に数分かかる（tests/shake_slhdsa.rs）
+[profile.dev.package.pqctsa]
+opt-level = 2
+[profile.dev.package.pqhsm]
+opt-level = 2

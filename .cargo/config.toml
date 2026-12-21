@@ -1,0 +1,4 @@
+# Windows の開発環境では NASM を入れずに、aws-lc-sys 同梱のアセンブル済みオブジェクトを使う。
+# Linux や FIPS 版（`--features fips`）のビルドには関係しない。
+[env]
+AWS_LC_SYS_PREBUILT_NASM = "1"

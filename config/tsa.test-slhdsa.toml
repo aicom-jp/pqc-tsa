@@ -1,0 +1,58 @@
+# SLH-DSA の試験用の設定（`slh-dsa` feature でビルドしたときだけ使える）。
+
+[tsa]
+default_policy = "0.1.2.1.4"
+accuracy_ms = 1000
+# SLH-DSA の署名を同じ乱数で 2 回作り、一致を確かめる（故障注入への対策）。既定はオン。
+# オフにすると署名の時間がほぼ半分になる。鍵ファイルの鍵だけに効く（HSM の鍵は HSM の対策に任せる）
+# slh_dsa_double_sign = false
+
+[serial]
+state_file = "../target/tsa-run-slh/serial.state"
+registry_file = "../target/tsa-run-slh/serial.registry"
+
+[[policy]]
+oid = "0.1.2.1.4"
+algorithm = "slh-dsa-sha2-128s"
+key = "../testdata/pki/slhdsa/tsa-128s.p8"
+cert = "../testdata/pki/slhdsa/tsa-128s.der"
+
+# CRYPTREC 暗号リストの改定イメージ（2026-03）の PQC リストに載る 192・256（SHA2・SHAKE）と、
+# SHAKE128 のダイジェストを試す SHAKE-128s。証明書は scripts/make-test-slhdsa.sh で作る。
+# digestAlgorithm は RFC 9814 のとおり（SHA2-192・256 は SHA-512、SHAKE-128 は SHAKE128、SHAKE-192・256 は SHAKE256）
+[[policy]]
+oid = "0.1.2.5.1"
+algorithm = "slh-dsa-sha2-192s"
+key = "../testdata/pki/slhdsa/tsa-sha2-192s.p8"
+cert = "../testdata/pki/slhdsa/tsa-sha2-192s.der"
+root = "../testdata/pki/slhdsa/root.der"
+
+# SHAKE-192s は発行に 1 秒前後かかる（docs/performance-2026-12.md）。
+# 相互運用（SignServer・Bouncy Castle）と試験に使うので、ここに置いている
+[[policy]]
+oid = "0.1.2.5.2"
+algorithm = "slh-dsa-shake-192s"
+key = "../testdata/pki/slhdsa/tsa-shake-192s.p8"
+cert = "../testdata/pki/slhdsa/tsa-shake-192s.der"
+root = "../testdata/pki/slhdsa/root.der"
+
+[[policy]]
+oid = "0.1.2.5.3"
+algorithm = "slh-dsa-sha2-256s"
+key = "../testdata/pki/slhdsa/tsa-sha2-256s.p8"
+cert = "../testdata/pki/slhdsa/tsa-sha2-256s.der"
+root = "../testdata/pki/slhdsa/root.der"
+
+[[policy]]
+oid = "0.1.2.5.4"
+algorithm = "slh-dsa-shake-256s"
+key = "../testdata/pki/slhdsa/tsa-shake-256s.p8"
+cert = "../testdata/pki/slhdsa/tsa-shake-256s.der"
+root = "../testdata/pki/slhdsa/root.der"
+
+[[policy]]
+oid = "0.1.2.5.5"
+algorithm = "slh-dsa-shake-128s"
+key = "../testdata/pki/slhdsa/tsa-shake-128s.p8"
+cert = "../testdata/pki/slhdsa/tsa-shake-128s.der"
+root = "../testdata/pki/slhdsa/root.der"

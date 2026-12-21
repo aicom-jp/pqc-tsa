@@ -1,0 +1,1 @@
+sigstore interop Sat Dec 12 22:49:59 JST 2026

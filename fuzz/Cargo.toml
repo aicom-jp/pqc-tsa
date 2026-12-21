@@ -1,0 +1,39 @@
+# 外から来る入力（要求・応答・CRL）の解析のファジング。
+# nightly と cargo-fuzz で動かす（docs/fuzzing.md）。本体のワークスペースには入れない
+[package]
+name = "pqctsa-fuzz"
+version = "0.0.0"
+publish = false
+license = "MIT OR Apache-2.0"
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pqctsa = { path = "..", features = ["slh-dsa"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "request"
+path = "fuzz_targets/request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "response"
+path = "fuzz_targets/response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crl"
+path = "fuzz_targets/crl.rs"
+test = false
+doc = false
+bench = false

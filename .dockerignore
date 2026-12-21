@@ -1,0 +1,10 @@
+# イメージを作るのに要るのは Cargo.toml・Cargo.lock・src・pqhsm・mldsa-lc だけ
+*
+!Cargo.toml
+!Cargo.lock
+!src/
+!pqhsm/Cargo.toml
+!pqhsm/src/
+!pqhsm/build.rs
+!mldsa-lc/Cargo.toml
+!mldsa-lc/src/
