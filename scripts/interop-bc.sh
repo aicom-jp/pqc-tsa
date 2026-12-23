@@ -73,7 +73,7 @@ run2 config/tsa.test.toml 0.1.2.1.3 sha512 $PKI/root.pem $PKI/inter.pem ml-dsa-4
 run2 config/tsa.test.toml 0.1.2.1.1 sha512 $PKI/root.pem $PKI/inter.pem ml-dsa-65
 run2 config/tsa.test.toml 0.1.2.1.2 sha512 $PKI/root.pem $PKI/inter.pem ml-dsa-87
 run2 config/tsa.test-slhdsa.toml 0.1.2.1.4 sha256 testdata/pki/slhdsa/root.pem - slh-dsa-128s
-# CRYPTREC の改定イメージの PQC リストに載る SLH-DSA-192・256（SHA2・SHAKE）と SHAKE-128s（digestAlgorithm が SHAKE128・SHAKE256）
+# CRYPTREC 暗号リストの改定案（2026年10月の意見募集）の PQC リストに載る SLH-DSA-192・256（SHA2・SHAKE）と SHAKE-128s（digestAlgorithm が SHAKE128・SHAKE256）
 i=0
 for n in sha2-192s shake-192s sha2-256s shake-256s shake-128s; do
   i=$((i+1))

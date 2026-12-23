@@ -8,7 +8,7 @@
 #     コンポジット：方式1（2つの鍵）の MLDSA65-ECDSA-P256-SHA512 と、自作の疑似 HSM では方式2（1つの鍵）の
 #     MLDSA87-ECDSA-P384-SHA512 でも発行する。証明書は examples/composite_tsa_cert.rs で発行し、検証は pqctsa verify
 #     （OpenSSL 3.5 はコンポジットに対応していない）
-#     SLH-DSA（CRYPTREC 暗号リストの改定イメージの PQC リストに載る SLH-DSA-SHAKE-192s。digestAlgorithm は SHAKE256）でも
+#     SLH-DSA（CRYPTREC 暗号リストの改定案（2026年10月の意見募集）の PQC リストに載る SLH-DSA-SHAKE-192s。digestAlgorithm は SHAKE256）でも
 #     発行し、openssl cms -verify で検証する。証明書は試験用の SLH-DSA のルート（testdata/pki/slhdsa）で発行する
 #  5. HSM の秘密鍵が取り出せない属性になっていることを確かめる
 #

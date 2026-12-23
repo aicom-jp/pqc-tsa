@@ -1,6 +1,6 @@
 //! SHAKE のダイジェスト（RFC 8702）と SLH-DSA の 192・256・SHAKE 系（RFC 9814）。
 //!
-//! - SLH-DSA-SHA2/SHAKE-192s・256s（CRYPTREC 暗号リストの改定イメージの PQC リストに載るもの）と SHAKE-128s、f 系の 6 種で発行・検証する
+//! - SLH-DSA-SHA2/SHAKE-192s・256s（CRYPTREC 暗号リストの改定案（2026年10月の意見募集）の PQC リストに載るもの）と SHAKE-128s、f 系の 6 種で発行・検証する
 //! - SignerInfo の digestAlgorithm が RFC 9814 のとおり（SHA2-192・256 は SHA-512、SHAKE-128 は SHAKE128、
 //!   SHAKE-192・256 は SHAKE256）で、parameters がないこと
 //! - ML-DSA はポリシーの `digest` で SHAKE256・SHA3-512 を選べ、RFC 9882 の表 1 に満たないものは起動しない

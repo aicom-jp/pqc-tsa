@@ -161,35 +161,36 @@ RustCrypto の const-oid は 32 ビットを超える数を OID に使えない�
 ポリシーは、TSA が出すタイムスタンプの「メニューの 1 品」です。OID・署名方式・鍵と証明書の組で、設定の `[[policy]]` に書きます。
 下の表は、どの方式を使うかを検討するための事実を並べたものです。どの方式も、発行と検証ができます。
 
-| 署名方式 | CRYPTREC の改定イメージ（2026年3月） | 1 件の発行の時間（95%） | 大きさ（証明書あり） | 備考 |
+| 署名方式 | CRYPTREC 暗号リストの改定案（2026年10月の意見募集） | 1 件の発行の時間（95%） | 大きさ（証明書あり） | 備考 |
 | --- | --- | ---: | ---: | --- |
-| ML-DSA-44 | 載る（Category 1 か 2。可能な限り 65・87 を使うよう注記あり） | 2.5 ms 以内 | 16.6 KiB | |
-| ML-DSA-65 | 載る（Category 3） | 2.5 ms 以内 | 18.1 KiB | |
-| ML-DSA-87 | 載る（Category 5） | 2.5 ms 以内 | 20.0 KiB | 同梱の設定の既定 |
+| ML-DSA-44 | 掲載案あり（Category 1 または 2。鍵生成の乱数生成器の強度で決まる。可能な限り 65・87 の利用を推奨する注記あり） | 2.5 ms 以内 | 16.6 KiB | |
+| ML-DSA-65 | 掲載案あり（Category 3） | 2.5 ms 以内 | 18.1 KiB | |
+| ML-DSA-87 | 掲載案あり（Category 5） | 2.5 ms 以内 | 20.0 KiB | 同梱の設定の既定 |
 | コンポジット：ML-DSA-44 との組（4 種） | ML-DSA の部分は ML-DSA-44 と同じ | 2.5 ms 以内（RSA2048-PSS の組で測定） | 17.1 KiB（RSA2048-PSS） | P-256・Ed25519 の組は、設定で明示したときだけ使える |
 | コンポジット：ML-DSA-65 との組（7 種） | ML-DSA の部分は Category 3 | 2.5 ms 以内（ECDSA-P256 の組で測定） | 18.2 KiB（ECDSA-P256） | 同上 |
 | コンポジット：ML-DSA-87 との組（4 種） | ML-DSA の部分は Category 5 | 2.5 ms 以内（ECDSA-P384 の組で測定） | 20.2 KiB（ECDSA-P384） | |
-| SLH-DSA-SHA2-128s | 載らない | 150 ms | 37.8 KiB | 見本のデータと、SLH-DSA の試験用の設定の既定 |
-| SLH-DSA-SHAKE-128s | 載らない | 635 ms | 37.8 KiB | |
-| SLH-DSA-SHA2-192s | 載る（Category 3） | 299 ms | 46.0 KiB | |
-| SLH-DSA-SHAKE-192s | 載る（Category 3） | 1,123 ms | 46.0 KiB | SignServer・Bouncy Castle との相互運用に使った |
-| SLH-DSA-SHA2-256s | 載る（Category 5） | 292 ms | 59.3 KiB | |
-| SLH-DSA-SHAKE-256s | 載る（Category 5） | 961 ms | 59.3 KiB | |
-| SLH-DSA-SHA2-128f | 載らない | 8 ms | 46.8 KiB | |
-| SLH-DSA-SHAKE-128f | 載らない | 101 ms | 46.8 KiB | |
-| SLH-DSA-SHA2-192f | 載る（Category 3） | 14 ms | 65.0 KiB | 受信上限 64 KiB のクライアントは、証明書ありでは受け取れない |
-| SLH-DSA-SHAKE-192f | 載る（Category 3） | 154 ms | 65.0 KiB | 同上 |
-| SLH-DSA-SHA2-256f | 載る（Category 5） | 53 ms | 78.9 KiB | 同上 |
-| SLH-DSA-SHAKE-256f | 載る（Category 5） | 213 ms | 78.9 KiB | 同上 |
+| SLH-DSA-SHA2-128s | 掲載案なし | 150 ms | 37.8 KiB | 見本のデータと、SLH-DSA の試験用の設定の既定 |
+| SLH-DSA-SHAKE-128s | 掲載案なし | 635 ms | 37.8 KiB | |
+| SLH-DSA-SHA2-192s | 掲載案あり（Category 3） | 299 ms | 46.0 KiB | |
+| SLH-DSA-SHAKE-192s | 掲載案あり（Category 3） | 1,123 ms | 46.0 KiB | SignServer・Bouncy Castle との相互運用に使った |
+| SLH-DSA-SHA2-256s | 掲載案あり（Category 5） | 292 ms | 59.3 KiB | |
+| SLH-DSA-SHAKE-256s | 掲載案あり（Category 5） | 961 ms | 59.3 KiB | |
+| SLH-DSA-SHA2-128f | 掲載案なし | 8 ms | 46.8 KiB | |
+| SLH-DSA-SHAKE-128f | 掲載案なし | 101 ms | 46.8 KiB | |
+| SLH-DSA-SHA2-192f | 掲載案あり（Category 3） | 14 ms | 65.0 KiB | 受信上限 64 KiB のクライアントは、証明書ありでは受け取れない |
+| SLH-DSA-SHAKE-192f | 掲載案あり（Category 3） | 154 ms | 65.0 KiB | 同上 |
+| SLH-DSA-SHA2-256f | 掲載案あり（Category 5） | 53 ms | 78.9 KiB | 同上 |
+| SLH-DSA-SHAKE-256f | 掲載案あり（Category 5） | 213 ms | 78.9 KiB | 同上 |
 
 - **時間：** Core Ultra 7 155U の PC で測った値です（`docs/performance-2026-12.md`）。SLH-DSA は、CPU や PC の状態で大きく変わります。コンポジットは、測った 3 種のほかは測っていません。
 - **大きさ：** 応答全体の大きさです（`docs/token-size-2026-12.md`）。
   - ML-DSA とコンポジットは、TSA 証明書と中間 CA の 2 枚を入れています。
   - SLH-DSA は、TSA 証明書の 1 枚を入れています。
   - 証明書を入れなければ、ML-DSA とコンポジットは 3〜5 KiB になります。
-- **CRYPTREC の改定イメージ：** 2026年3月30日更新のもので、Category 3 以上を勧めています。
+- **CRYPTREC 暗号リストの改定案：** 2026年10月27日に意見募集で示された案（資料名は「改定イメージ」）で、確定したものではありません。Category 3 以上の利用を推奨しています。
+  - 現行のリスト（2026年3月30日更新）の表2（PQC リスト）には、署名方式はまだ載っていません。
   - コンポジットという組み合わせの扱いは書かれていません。
-  - 古典成分（RSA・ECDSA・EdDSA）は、現行の電子政府推奨暗号リストに載っています。
+  - 古典成分（RSA・ECDSA・EdDSA）は、電子政府推奨暗号リストの表1（現行暗号リスト）に載っています。
 - **SLH-DSA の 2 回署名：** 表の SLH-DSA の時間は、2 回署名をしないときの値です。
   - 鍵ファイルの SLH-DSA は、既定で同じ乱数で 2 回署名し、一致を確かめます（故障注入への対策。`[tsa] slh_dsa_double_sign` でオン・オフ）。そのため、時間はほぼ 2 倍になります。
   - HSM の鍵では、HSM の対策に任せるので、2 回署名しません。
