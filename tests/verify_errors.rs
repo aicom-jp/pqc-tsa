@@ -220,7 +220,10 @@ fn unsupported_or_parameterised_algorithms() {
             "対応していないハッシュです",
         ),
         (
-            Box::new(|si| si.digest_alg.parameters = Some(Any::from_der(&[0x05, 0x00]).unwrap())),
+            // SHA-2 の NULL は受け入れる（RFC 5754）ので、NULL 以外の値で試す
+            Box::new(|si| {
+                si.digest_alg.parameters = Some(Any::from_der(&[0x02, 0x01, 0x00]).unwrap());
+            }),
             "digestAlgorithm に parameters があります",
         ),
     ];
@@ -448,7 +451,7 @@ fn intermediate_signed_with_unknown_algorithm() {
     assert_err(
         &e,
         ErrorKind::Untrusted,
-        "の署名方式（1.2.840.113549.1.1.11）で検証できません",
+        "の署名方式（1.2.840.113549.1.1.11）は、pqctsa が扱う PQC（またはコンポジット）の署名方式ではないので受け入れません",
     );
 }
 

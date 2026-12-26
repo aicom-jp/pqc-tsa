@@ -362,6 +362,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer",
+ "const-oid",
  "crypto-common",
  "ctutils",
 ]
@@ -439,6 +440,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
+ "rand_core",
 ]
 
 [[package]]
@@ -626,6 +628,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "lms-signature"
+version = "0.1.0-rc.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d7470de7b4f6d4c3f8c1d3860d0ea21c4f5b260c4791c507e95cef7f68be2f4"
+dependencies = [
+ "digest",
+ "getrandom",
+ "hybrid-array",
+ "rand_core",
+ "sha2",
+ "signature",
+ "static_assertions",
+ "typenum",
+ "zeroize",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -678,6 +697,14 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "p11-hss"
+version = "0.1.0"
+dependencies = [
+ "cryptoki-sys",
+ "libloading",
+]
 
 [[package]]
 name = "pem-rfc7468"
@@ -738,10 +765,14 @@ dependencies = [
  "hex",
  "hyper",
  "hyper-util",
+ "lms-signature",
  "mldsa-lc",
+ "p11-hss",
+ "rand_core",
  "serde",
  "serde_json",
  "shake",
+ "signature",
  "slh-dsa",
  "spki",
  "time",
@@ -895,6 +926,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 dependencies = [
+ "digest",
  "rand_core",
 ]
 
@@ -955,6 +987,12 @@ name = "sponge-cursor"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
+
+[[package]]
+name = "static_assertions"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "strsim"

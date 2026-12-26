@@ -17,7 +17,7 @@ algorithm = "slh-dsa-sha2-128s"
 key = "../testdata/pki/slhdsa/tsa-128s.p8"
 cert = "../testdata/pki/slhdsa/tsa-128s.der"
 
-# CRYPTREC 暗号リストの改定案（2026年10月の意見募集）の PQC リストに載る 192・256（SHA2・SHAKE）と、
+# CRYPTREC 暗号リスト（2026年12月25日改定）の PQC リスト（表2）に載る 192・256（SHA2・SHAKE）と、
 # SHAKE128 のダイジェストを試す SHAKE-128s。証明書は scripts/make-test-slhdsa.sh で作る。
 # digestAlgorithm は RFC 9814 のとおり（SHA2-192・256 は SHA-512、SHAKE-128 は SHAKE128、SHAKE-192・256 は SHAKE256）
 [[policy]]

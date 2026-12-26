@@ -20,6 +20,10 @@ docker build -t pqctsa .
 - ビルドには公式の Rust イメージ（`rust:1.100.1-slim-trixie`）を、実行には distroless（`gcr.io/distroless/cc-debian13:nonroot`）を使います。
 - できるイメージは、pqctsa の実行ファイルだけを入れた小さなものです。シェルはなく、root ではない利用者（65532）で動きます。
 - ML-DSA・SLH-DSA・コンポジットのすべてを使えます。
+- 状態のある署名（HSS/LMS・XMSS）は入れていません（`lms`・`xmss` の機能を付けずにビルドしています）。
+  - HSS/LMS のトークンは、発行も検証もできません。XMSS・XMSS^MT のトークンは、検証はできますが、発行はできません。
+  - 入れていないのは、同じ番号で二度署名しないための状態ファイルが、コンテナでよく行う操作（ボリュームの作り直し、スナップショットやバックアップからの復元、同じボリュームでの複数のコンテナの起動）で壊れやすく、二度使うと署名を偽造されるおそれがあるためです。また、Docker の版でこれらの方式を試していません。
+  - これらの方式を試すときは、コンテナではなく、`cargo build --release --features slh-dsa,lms,xmss` で作った pqctsa を使ってください（`docs/manual.md` 5.7.1・5.7.2 節）。
 - 鍵と証明書はイメージに入れません。実行時にマウントします。
 
 ## 2. 採番を初期化する（最初の 1 回だけ）
@@ -36,6 +40,7 @@ docker run --rm \
 ```
 
 ノード番号と世代の組は、一度使ったら使えません。ボリュームを消して作り直すときは、世代を 1 つ上げます。
+2026年12月24日より前のイメージで作ったボリュームの状態ファイルは、形が違うので読めません。ボリュームを作り直し、世代を 1 つ上げて初期化します。
 
 再起動すると、通番が大きく飛びます（例：…0001 の次が …2710）。通番は 1 万件ずつ予約して使うので、再起動の前に使い残した分は捨てるためです。
 同じ通番を二度出さないための動きで、異常ではありません。
@@ -77,7 +82,7 @@ curl -H "Content-Type: application/timestamp-query" --data-binary @req.tsq -o re
 ```sh
 openssl ts -reply -in resp.tsr -text                                   # 中身を見る
 openssl ts -reply -in resp.tsr -token_out -out token.der
-openssl cms -verify -inform DER -in token.der -CAfile testdata/pki/mldsa/root.pem -purpose timestampsign -out /dev/null
+openssl cms -verify -inform DER -in token.der -CAfile testdata/pki/mldsa/root.pem -purpose timestampsign > /dev/null
 ```
 
 pqctsa の `verify` を使えば、要求・データとの対応まで確かめられます。コンテナの中の pqctsa でも動きます。

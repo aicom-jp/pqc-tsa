@@ -216,6 +216,47 @@ impl Tsa {
 }
 
 /// 設定の 1 つのポリシーから鍵・TSA 証明書・連なりを読み込み、使えることを確かめる。
+/// HSS/LMS の鍵ファイルを、ポリシーの状態ファイル（lms_state）と組で読み込む。
+#[cfg(feature = "lms")]
+fn load_hss_key_file(p: &PolicyConfig, key: &[u8]) -> Result<Box<dyn TokenSigner>> {
+    let state = p
+        .lms_state
+        .as_deref()
+        .context("HSS-LMS の鍵ファイルには lms_state が要ります")?;
+    Ok(Box::new(crate::lms::HssSigner::open(
+        key,
+        state,
+        p.lms_reserve.unwrap_or(100),
+    )?))
+}
+
+#[cfg(not(feature = "lms"))]
+fn load_hss_key_file(_: &PolicyConfig, _: &[u8]) -> Result<Box<dyn TokenSigner>> {
+    bail!("HSS-LMS で署名するには `lms` feature を有効にしてビルドしてください")
+}
+
+/// XMSS の鍵ファイルを、ポリシーの状態ファイル（xmss_state）と組で読み込む。
+#[cfg(feature = "xmss")]
+fn load_xmss_key_file(p: &PolicyConfig, key: &[u8]) -> Result<Box<dyn TokenSigner>> {
+    let state = p
+        .xmss_state
+        .as_deref()
+        .context("XMSS の鍵ファイルには xmss_state が要ります")?;
+    let signer = crate::xmss::XmssSigner::open(key, state, p.xmss_reserve.unwrap_or(100))?;
+    anyhow::ensure!(
+        signer.algorithm() == p.algorithm,
+        "秘密鍵のアルゴリズム（{}）が設定（{}）と一致しません",
+        signer.algorithm().name(),
+        p.algorithm.name()
+    );
+    Ok(Box::new(signer))
+}
+
+#[cfg(not(feature = "xmss"))]
+fn load_xmss_key_file(_: &PolicyConfig, _: &[u8]) -> Result<Box<dyn TokenSigner>> {
+    bail!("XMSS で署名するには `xmss` feature を有効にしてビルドしてください")
+}
+
 fn load_policy(
     p: &PolicyConfig,
     oid: ObjectIdentifier,
@@ -228,7 +269,13 @@ fn load_policy(
                 fs::read(path)
                     .with_context(|| format!("秘密鍵を読めません: {}", path.display()))?,
             );
-            load_signer_with(p.algorithm, &key, cfg.tsa.slh_dsa_double_sign)?
+            if p.algorithm == Algorithm::HssLms {
+                load_hss_key_file(p, &key)?
+            } else if matches!(p.algorithm, Algorithm::Xmss | Algorithm::XmssMt) {
+                load_xmss_key_file(p, &key)?
+            } else {
+                load_signer_with(p.algorithm, &key, cfg.tsa.slh_dsa_double_sign)?
+            }
         }
         (None, Some(label), Some(hsm)) => crate::hsm::load_token_signer(
             hsm,
@@ -259,7 +306,13 @@ fn load_policy(
     let root = p.root.as_deref().map(read_cert).transpose()?;
     check_chain(&cert, &chain, root.as_ref())
         .with_context(|| format!("ポリシー {oid} の証明書の連なりが不正です"))?;
-    let digest = policy_digest(p, oid)?;
+    let digest = match p.algorithm {
+        // XMSS の digestAlgorithm は鍵の木のハッシュ（CMS での規格がないので、RFC 9708 の HSS/LMS と同じ考え方）
+        Algorithm::Xmss | Algorithm::XmssMt if p.digest.is_none() => {
+            crate::xmss::cms_digest(p.algorithm == Algorithm::XmssMt, &signer.public_key())?
+        }
+        _ => policy_digest(p, oid)?,
+    };
     let extra_certs = match p.include_certs {
         IncludeCerts::Tsa => vec![],
         IncludeCerts::Chain => chain,

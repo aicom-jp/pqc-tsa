@@ -90,9 +90,13 @@ fn check_crl(crl: &CertificateList, issuer: &Certificate, at: time::OffsetDateTi
         tbs.signature == crl.signature_algorithm,
         "{name} の CRL の署名方式が内外で一致しません"
     );
+    ensure!(
+        crl.signature_algorithm.parameters.is_none(),
+        "{name} の CRL の署名方式に parameters があります"
+    );
     let alg = Algorithm::from_oid(&crl.signature_algorithm.oid).with_context(|| {
         format!(
-            "{name} の CRL の署名方式（{}）で検証できません",
+            "{name} の CRL の署名方式（{}）は、pqctsa が扱う PQC（またはコンポジット）の署名方式ではないので受け入れません",
             crl.signature_algorithm.oid
         )
     })?;

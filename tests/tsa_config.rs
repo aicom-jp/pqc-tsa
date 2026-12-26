@@ -184,13 +184,33 @@ fn hsm_key_without_an_open_hsm() {
     );
 }
 
-/// 採番の状態ファイルを書けないと、要求は systemFailure で拒否する（通番を出さない）
+/// 採番の状態ファイルの 1 つの枠（`src/slot_file.rs` の形：説明の行 ‖ TOML ‖ チェックサム ‖ 空白で 512 バイト）
+fn serial_slot(reserved_upto: u64) -> Vec<u8> {
+    let body = format!("# 試験\ngeneration = 1\nnode_id = 1\nreserved_upto = {reserved_upto}\n");
+    let check = hex::encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        body.as_bytes(),
+    ));
+    let mut b = format!("{body}check = \"{check}\"\n").into_bytes();
+    b.resize(511, b' ');
+    b.push(b'\n');
+    b
+}
+
+/// 採番に失敗すると（ここではカウンタを使い切った状態ファイル）、要求は systemFailure で拒否する（通番を出さない）
 #[test]
 fn serial_allocation_failure_is_a_system_failure() {
     let dir = fresh_dir("serialfail");
-    let mut tsa = load(&dir, DEFAULT, &[policy65("0.1.2.1.1", "")]).unwrap();
-    // 状態ファイルの一時ファイルの場所にフォルダを置いて、書き込みを失敗させる
-    fs::create_dir_all(dir.join("serial.state.tmp")).unwrap();
+    let cfg = Config::load(&write_config(&dir, DEFAULT, &[policy65("0.1.2.1.1", "")])).unwrap();
+    SerialAllocator::init(&cfg.serial.state_file, &cfg.serial.registry_file, 1, 1).unwrap();
+    // 予約の上限が u64 の最大の状態ファイル：次の予約を作れない
+    let slot = serial_slot(u64::MAX);
+    fs::write(
+        &cfg.serial.state_file,
+        [slot.as_slice(), slot.as_slice()].concat(),
+    )
+    .unwrap();
+    let mut tsa = Tsa::from_config(&cfg).unwrap();
     let req = build(&QueryParams {
         hash: DigestAlg::Sha512,
         hashed_message: DigestAlg::Sha512.digest(b"serial"),
@@ -199,18 +219,27 @@ fn serial_allocation_failure_is_a_system_failure() {
         cert_req: false,
     })
     .unwrap();
-    let (resp, issued) = tsa.respond(&req);
-    assert!(issued.is_none());
-    let r = TimeStampResp::from_der(&resp).unwrap();
-    assert_eq!(r.status.status, status::REJECTION);
-    assert_eq!(
-        FailureInfo::from_bit_string(r.status.fail_info.as_ref().unwrap()),
-        vec![FailureInfo::SystemFailure]
-    );
-    assert_eq!(r.status.status_string.unwrap(), vec!["internal error"]);
-    // 書けるようになれば発行できる
-    fs::remove_dir_all(dir.join("serial.state.tmp")).unwrap();
-    assert!(tsa.respond(&req).1.is_some());
+    for _ in 0..2 {
+        let (resp, issued) = tsa.respond(&req);
+        assert!(issued.is_none());
+        let r = TimeStampResp::from_der(&resp).unwrap();
+        assert_eq!(r.status.status, status::REJECTION);
+        assert_eq!(
+            FailureInfo::from_bit_string(r.status.fail_info.as_ref().unwrap()),
+            vec![FailureInfo::SystemFailure]
+        );
+        assert_eq!(r.status.status_string.unwrap(), vec!["internal error"]);
+    }
+    // 予約の上限は使い切った値のまま（起動のときに予約の幅を書き足すことはあるが、上限は進めない）
+    let after = fs::read(&cfg.serial.state_file).unwrap();
+    assert_eq!(after.len(), 2 * slot.len());
+    for half in after.chunks(slot.len()) {
+        let text = String::from_utf8_lossy(half);
+        assert!(
+            text.contains(&format!("reserved_upto = {}\n", u64::MAX)),
+            "{text}"
+        );
+    }
 }
 
 /// 連なりの検査：署名を検証できない、署名方式が発行者の鍵と違う、ルートの自己署名が壊れている

@@ -24,6 +24,8 @@ pub enum StoreError {
     Io(std::io::Error),
     Format,
     Crypto,
+    /// ほかのプロセスがトークンを使っている（`token.lock` をロックしている）
+    Busy,
 }
 
 impl From<std::io::Error> for StoreError {
@@ -196,6 +198,24 @@ impl Store {
         }
     }
 
+    /// トークンを排他でロックする（`PQHSM_DIR/token.lock`）。ロックはファイルを閉じるまで（C_Finalize まで）続く。
+    ///
+    /// pqhsm はトークンを C_Initialize で読み込み、保存のたびにファイル全体を書き直す。2 つのプロセスが
+    /// 同じトークンを使うと、片方の保存がもう片方の HSS・XMSS の番号を古い値に戻し、同じ番号を二度使いうる。
+    /// それを防ぐため、1 つのトークンを使えるのは 1 つのプロセスだけにする。
+    pub fn lock(&self) -> Result<fs::File, StoreError> {
+        let f = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.path.with_file_name("token.lock"))?;
+        match f.try_lock() {
+            Ok(()) => Ok(f),
+            Err(fs::TryLockError::WouldBlock) => Err(StoreError::Busy),
+            Err(fs::TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+
     pub fn load(&self) -> Result<Option<TokenFile>, StoreError> {
         match fs::read(&self.path) {
             Ok(b) => Ok(Some(
@@ -208,12 +228,25 @@ impl Store {
 
     /// 一時ファイルに書いてから置き換える。
     pub fn save(&self, t: &TokenFile) -> Result<(), StoreError> {
+        use std::io::Write;
         let tmp = self.path.with_extension("json.tmp");
-        fs::write(
-            &tmp,
-            serde_json::to_vec_pretty(t).map_err(|_| StoreError::Format)?,
-        )?;
+        // HSS の鍵の残りの回数もここに入るので、書いたことをディスクまで確かめてから置き換える
+        // （電源が落ちても、使った番号が戻らない）
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(&serde_json::to_vec_pretty(t).map_err(|_| StoreError::Format)?)?;
+        f.sync_all()?;
+        drop(f);
         fs::rename(&tmp, &self.path)?;
+        if let Some(dir) = self.path.parent()
+            && let Ok(d) = fs::File::open(if dir.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                dir
+            })
+        {
+            // ディレクトリの同期（Windows では開けない・できないことがあるので、失敗は無視する）
+            let _ = d.sync_all();
+        }
         Ok(())
     }
 }
@@ -269,6 +302,19 @@ mod tests {
         };
         st.save(&t).unwrap();
         assert_eq!(st.load().unwrap().unwrap().next_handle, 3);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 1 つのトークンをロックできるのは 1 つだけ（別のプロセスの代わりに、別のファイルの開き方で確かめる）
+    #[test]
+    fn token_lock_is_exclusive() {
+        let dir = std::env::temp_dir().join(format!("pqhsm-lock-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let st = Store::new(&dir);
+        let first = st.lock().unwrap();
+        assert!(matches!(st.lock(), Err(StoreError::Busy)));
+        drop(first);
+        drop(st.lock().unwrap());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

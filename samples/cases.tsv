@@ -1,0 +1,45 @@
+name	category	tsr	tsq	data	ca	untrusted	signer	crl	expect	reason	description
+ml-dsa-44	algorithm	ml-dsa-44.tsr	ml-dsa-44.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	ML-DSA-44（FIPS 204）。CA は ML-DSA の 2 段
+ml-dsa-65	algorithm	ml-dsa-65.tsr	ml-dsa-65.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	ML-DSA-65（FIPS 204）。CA は ML-DSA の 2 段
+ml-dsa-87	algorithm	ml-dsa-87.tsr	ml-dsa-87.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	ML-DSA-87（FIPS 204）。CA は ML-DSA の 2 段
+slh-dsa-sha2-128s	algorithm	slh-dsa-sha2-128s.tsr	slh-dsa-sha2-128s.tsq	data.txt	pki/slhdsa-root.pem	-	-	-	success	-	SLH-DSA-SHA2-128s（FIPS 205）。CA は SLH-DSA の 1 段
+slh-dsa-sha2-128f	algorithm	slh-dsa-sha2-128f.tsr	slh-dsa-sha2-128f.tsq	data.txt	pki/slhdsa-root.pem	-	-	-	success	-	SLH-DSA-SHA2-128f（FIPS 205）。CA は SLH-DSA の 1 段
+slh-dsa-sha2-192s	algorithm	slh-dsa-sha2-192s.tsr	slh-dsa-sha2-192s.tsq	data.txt	pki/slhdsa-root.pem	-	-	-	success	-	SLH-DSA-SHA2-192s（FIPS 205）。CA は SLH-DSA の 1 段
+slh-dsa-sha2-192f	algorithm	slh-dsa-sha2-192f.tsr	slh-dsa-sha2-192f.tsq	data.txt	pki/slhdsa-root.pem	-	-	-	success	-	SLH-DSA-SHA2-192f（FIPS 205）。CA は SLH-DSA の 1 段
+slh-dsa-sha2-256s	algorithm	slh-dsa-sha2-256s.tsr	slh-dsa-sha2-256s.tsq	data.txt	pki/slhdsa-root.pem	-	-	-	success	-	SLH-DSA-SHA2-256s（FIPS 205）。CA は SLH-DSA の 1 段
+slh-dsa-sha2-256f	algorithm	slh-dsa-sha2-256f.tsr	slh-dsa-sha2-256f.tsq	data.txt	pki/slhdsa-root.pem	-	-	-	success	-	SLH-DSA-SHA2-256f（FIPS 205）。CA は SLH-DSA の 1 段
+slh-dsa-shake-128s	algorithm	slh-dsa-shake-128s.tsr	slh-dsa-shake-128s.tsq	data.txt	pki/slhdsa-root.pem	-	-	-	success	-	SLH-DSA-SHAKE-128s（FIPS 205）。CA は SLH-DSA の 1 段
+slh-dsa-shake-128f	algorithm	slh-dsa-shake-128f.tsr	slh-dsa-shake-128f.tsq	data.txt	pki/slhdsa-root.pem	-	-	-	success	-	SLH-DSA-SHAKE-128f（FIPS 205）。CA は SLH-DSA の 1 段
+slh-dsa-shake-192s	algorithm	slh-dsa-shake-192s.tsr	slh-dsa-shake-192s.tsq	data.txt	pki/slhdsa-root.pem	-	-	-	success	-	SLH-DSA-SHAKE-192s（FIPS 205）。CA は SLH-DSA の 1 段
+slh-dsa-shake-192f	algorithm	slh-dsa-shake-192f.tsr	slh-dsa-shake-192f.tsq	data.txt	pki/slhdsa-root.pem	-	-	-	success	-	SLH-DSA-SHAKE-192f（FIPS 205）。CA は SLH-DSA の 1 段
+slh-dsa-shake-256s	algorithm	slh-dsa-shake-256s.tsr	slh-dsa-shake-256s.tsq	data.txt	pki/slhdsa-root.pem	-	-	-	success	-	SLH-DSA-SHAKE-256s（FIPS 205）。CA は SLH-DSA の 1 段
+slh-dsa-shake-256f	algorithm	slh-dsa-shake-256f.tsr	slh-dsa-shake-256f.tsq	data.txt	pki/slhdsa-root.pem	-	-	-	success	-	SLH-DSA-SHAKE-256f（FIPS 205）。CA は SLH-DSA の 1 段
+composite-mldsa44-rsa2048pss	algorithm	composite-mldsa44-rsa2048pss.tsr	composite-mldsa44-rsa2048pss.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	コンポジット MLDSA44-RSA2048-PSS-SHA256（RFC 10073・RFC 10082）。CA は ML-DSA の 2 段
+composite-mldsa65-p256	algorithm	composite-mldsa65-p256.tsr	composite-mldsa65-p256.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	コンポジット MLDSA65-ECDSA-P256-SHA512（RFC 10073・RFC 10082）。CA は ML-DSA の 2 段
+composite-mldsa87-p384	algorithm	composite-mldsa87-p384.tsr	composite-mldsa87-p384.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	コンポジット MLDSA87-ECDSA-P384-SHA512（RFC 10073・RFC 10082）。CA は ML-DSA の 2 段
+hss-lms-h10w8	algorithm	hss-lms-h10w8.tsr	hss-lms-h10w8.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	HSS/LMS 1 層 H10/W8（RFC 8554・RFC 9708）。CA は ML-DSA の 2 段
+hss-lms-h5w8-h5w8	algorithm	hss-lms-h5w8-h5w8.tsr	hss-lms-h5w8-h5w8.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	HSS/LMS 2 層 H5/W8,H5/W8。CA は ML-DSA の 2 段
+xmss-sha2_10_256	algorithm	xmss-sha2_10_256.tsr	xmss-sha2_10_256.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	XMSS-SHA2_10_256（RFC 8391・RFC 9802。CMS の RFC はない）。CA は ML-DSA の 2 段
+xmssmt-sha2_20-2_256	algorithm	xmssmt-sha2_20-2_256.tsr	xmssmt-sha2_20-2_256.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	XMSS^MT XMSSMT-SHA2_20/2_256。CA は ML-DSA の 2 段
+form-no-certs	form	form-no-certs.tsr	form-no-certs.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	pki/mldsa-tsa-65.pem	-	success	-	証明書を入れない（certReq なし）。TSA 証明書と中間 CA は別に渡す
+form-no-nonce	form	form-no-nonce.tsr	form-no-nonce.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	nonce なし
+form-sha256	form	form-sha256.tsr	form-sha256.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	データのハッシュが SHA256（ほかの見本は SHA-512）
+form-sha384	form	form-sha384.tsr	form-sha384.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	データのハッシュが SHA384（ほかの見本は SHA-512）
+form-sha3-256	form	form-sha3-256.tsr	form-sha3-256.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	データのハッシュが SHA3-256（ほかの見本は SHA-512）
+form-sha3-384	form	form-sha3-384.tsr	form-sha3-384.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	データのハッシュが SHA3-384（ほかの見本は SHA-512）
+form-sha3-512	form	form-sha3-512.tsr	form-sha3-512.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	データのハッシュが SHA3-512（ほかの見本は SHA-512）
+form-shake128	form	form-shake128.tsr	form-shake128.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	データのハッシュが SHAKE128（ほかの見本は SHA-512）
+form-shake256	form	form-shake256.tsr	form-shake256.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	success	-	データのハッシュが SHAKE256（ほかの見本は SHA-512）
+chain-ecdsa-root	chain	chain-ecdsa-root.tsr	chain-ecdsa-root.tsq	data.txt	pki/ecdsa-root.pem	-	-	-	policy	classical-signature	従来方式（ECDSA P-384）のルート CA の下の ML-DSA-65 の TSA 証明書。署名としては正しいが、チェーンに従来方式の署名があるので量子計算機に耐えない。受け入れるかは検証する側の方針しだい（pqctsa は受け入れない）
+chain-slhdsa-root	chain	chain-slhdsa-root.tsr	chain-slhdsa-root.tsq	data.txt	pki/slhdsa-root.pem	-	-	-	success	-	SLH-DSA のルート CA の下の ML-DSA-65 の TSA 証明書（方式の違う PQC の組み合わせ）
+revocation-good	chain	revocation-good.tsr	revocation-good.tsq	data.txt	pki/revocation-root.pem	-	-	pki/revocation-root.crl	success	-	CRL で失効を確かめても成功（失効していない TSA 証明書）
+revocation-revoked	negative	revocation-revoked.tsr	revocation-revoked.tsq	data.txt	pki/revocation-root.pem	-	-	pki/revocation-root.crl	failure	revoked	TSA 証明書が keyCompromise で失効している（CRL を渡すと失敗）
+neg-bad-signature	negative	neg-bad-signature.tsr	neg-bad-signature.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	failure	bad-signature	署名の値を 1 バイト変えた
+neg-wrong-data	negative	ml-dsa-65.tsr	ml-dsa-65.tsq	data-other.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	failure	message-imprint	データが違う（messageImprint が合わない。応答と要求は ml-dsa-65 のもの）
+neg-nonce-mismatch	negative	ml-dsa-65.tsr	neg-nonce-mismatch.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	failure	nonce	要求と nonce が合わない（応答は ml-dsa-65 のもの）
+neg-wrong-anchor	negative	ml-dsa-65.tsr	ml-dsa-65.tsq	data.txt	pki/slhdsa-root.pem	pki/mldsa-inter.pem	-	-	failure	untrusted	信頼点が違う（ML-DSA の CA の見本を SLH-DSA のルートで確かめる）
+neg-no-eku	negative	neg-no-eku.tsr	neg-no-eku.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	failure	eku-missing	TSA 証明書に拡張鍵用途（timeStamping）がない（同じ鍵で署名し直した）
+neg-eku-noncritical	negative	neg-eku-noncritical.tsr	neg-eku-noncritical.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	failure	eku-noncritical	TSA 証明書の拡張鍵用途が critical でない（RFC 3161 2.3 節。同じ鍵で署名し直した）
+neg-ess-mismatch	negative	neg-ess-mismatch.tsr	neg-ess-mismatch.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	failure	ess-mismatch	signingCertificateV2 が署名者と別の証明書を指す（同じ鍵で署名し直した）
+neg-tsa-name	negative	neg-tsa-name.tsr	neg-tsa-name.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	failure	tsa-name	TSTInfo の TSA 名が署名者の証明書と違う（RFC 3161 2.4.2 節。同じ鍵で署名し直した）
+rej-unknown-policy	negative	rej-unknown-policy.tsr	rej-unknown-policy.tsq	data.txt	pki/mldsa-root.pem	pki/mldsa-inter.pem	-	-	rejection	unaccepted-policy	TSA が知らないポリシーを求めた要求への拒否の応答（status は rejection、トークンなし）

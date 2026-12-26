@@ -1,4 +1,4 @@
-# 外から来る入力（要求・応答・CRL）の解析のファジング。
+# 外から来る入力（要求・応答・CRL、状態のある署名の公開鍵と署名）の解析のファジング。
 # nightly と cargo-fuzz で動かす（docs/fuzzing.md）。本体のワークスペースには入れない
 [package]
 name = "pqctsa-fuzz"
@@ -12,7 +12,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-pqctsa = { path = "..", features = ["slh-dsa"] }
+pqctsa = { path = "..", features = ["slh-dsa", "lms", "xmss"] }
 
 [workspace]
 members = ["."]
@@ -34,6 +34,13 @@ bench = false
 [[bin]]
 name = "crl"
 path = "fuzz_targets/crl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hbs"
+path = "fuzz_targets/hbs.rs"
 test = false
 doc = false
 bench = false

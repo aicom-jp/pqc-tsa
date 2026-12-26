@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 試験用の SLH-DSA の TSA 証明書を足す（CRYPTREC 暗号リストの改定案（2026年10月の意見募集）の PQC リストに載る 192・256 と、
+# 試験用の SLH-DSA の TSA 証明書を足す（CRYPTREC 暗号リスト（2026年12月25日改定）の PQC リスト（表2）に載る 192・256 と、
 # SHAKE128 のダイジェストを試すための SHAKE-128s、f 系の 6 種）。既存のルート（testdata/pki/slhdsa/root.*、SLH-DSA-SHA2-256s）で
 # 発行するので、make-test-ca.sh の後に実行する。既存の鍵と証明書は変えない。OpenSSL 3.5 以降が必要。
 #   出力：testdata/pki/slhdsa/tsa-<名前>.{key,pem,der,p8}

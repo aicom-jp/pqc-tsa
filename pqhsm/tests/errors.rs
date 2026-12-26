@@ -613,13 +613,16 @@ fn mechanism_list_and_info() {
             hsm::C_GetMechanismList(SLOT, null_mut(), &raw mut n),
             CKR_OK
         );
-        assert_eq!(n, 17, "鍵の生成 6 種と署名 11 種");
+        assert_eq!(
+            n, 23,
+            "鍵の生成 9 種と署名 14 種（HSS・XMSS・XMSS^MT を含む）"
+        );
         n = 3;
         assert_eq!(
             hsm::C_GetMechanismList(SLOT, list.as_mut_ptr(), &raw mut n),
             CKR_BUFFER_TOO_SMALL
         );
-        assert_eq!(n, 17);
+        assert_eq!(n, 23);
         n = ul(list.len());
         assert_eq!(
             hsm::C_GetMechanismList(SLOT, list.as_mut_ptr(), &raw mut n),
@@ -634,6 +637,9 @@ fn mechanism_list_and_info() {
         CKM_EC_EDWARDS_KEY_PAIR_GEN,
         CKM_RSA_PKCS_KEY_PAIR_GEN,
         comp_sig::CKM_COMP_SIG_KEY_PAIR_GEN,
+        CKM_HSS_KEY_PAIR_GEN,
+        CKM_XMSS_KEY_PAIR_GEN,
+        CKM_XMSSMT_KEY_PAIR_GEN,
     ];
     for m in &list {
         let mut mi: CK_MECHANISM_INFO = zeroed();

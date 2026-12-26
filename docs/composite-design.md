@@ -212,9 +212,9 @@ RFC 10073 4 章は「分割では形を検査せず、成分の実装に任せ�
   pqctsa の鍵ファイルと証明書としてそのまま使えた（起動時の検査にも合格）。そのトークンを BC で検証できた。
 - BC が TSA（`TimeStampTokenGenerator`）として発行したトークンを pqctsa で検証できた。BC も digestAlgorithm を PH に合わせ
   （MLDSA44 の組は SHA-256）、CMSAlgorithmProtection を付ける。
-- 合計 66 項目の確認がすべて PASS（付録E 18、トークンの検証 6 件 × 8）、BC のトークン 3 件を pqctsa で検証。
+- 合計 66 項目（コンポジットだけを確かめた段階の数）の確認がすべて PASS（付録E 18、トークンの検証 6 件 × 8）、BC のトークン 3 件を pqctsa で検証。
 - 同じスクリプトを ML-DSA・SLH-DSA にも広げた（ML-DSA-44/65/87、SLH-DSA-SHA2-128s。BC で作った鍵と、BC で作った要求も
-  使う）。SignerInfo の digestAlgorithm・signatureAlgorithm の差し替えも BC が拒否することを確かめた。合計 138 項目がすべて PASS、
+  使う）。SignerInfo の digestAlgorithm・signatureAlgorithm の差し替えも BC が拒否することを確かめた。合計 138 項目（この段階の数。その後に足した確認を含む、今の `scripts/interop-bc.sh` は 218 項目）がすべて PASS、
   BC のトークン 5 件を pqctsa で検証。
 - BC が拒否の理由に使った RFC 9882 3.3 節のハッシュの制限を、pqctsa の検証にも入れた（`Algorithm::min_digest_len`）。ML-DSA は
   パラメータセットの強さ λ に対し 2λ ビット以上の出力（44：256、65：384、87：512 ビット）、SLH-DSA は木のハッシュの 2 倍以上

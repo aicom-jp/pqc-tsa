@@ -97,6 +97,12 @@ enum Cmd {
     /// HSM（PKCS#11）の中で鍵を作り、公開鍵（SubjectPublicKeyInfo の DER）を書く。
     /// 秘密鍵は HSM の外に出ない。証明書は試験用 CA などでこの公開鍵に発行する
     HsmKeygen(HsmKeygenArgs),
+    /// HSS/LMS の鍵を鍵ファイルに作る（試験と評価のため。本番の鍵は HSM に作る）。秘密鍵（PKCS#8 DER）、
+    /// 状態ファイル、公開鍵（SubjectPublicKeyInfo の DER）を書く。どれもすでにあれば上書きしない
+    LmsKeygen(LmsKeygenArgs),
+    /// XMSS・XMSS^MT の鍵を鍵ファイルに作る（`xmss` feature。試験と評価のため。本番の鍵は HSM に作る）。
+    /// 秘密鍵（PKCS#8 DER）、状態ファイル、公開鍵（SubjectPublicKeyInfo の DER）を書く。どれもすでにあれば上書きしない
+    XmssKeygen(XmssKeygenArgs),
     /// 応答（DER）を検証する（openssl ts -verify に当たる）
     Verify(VerifyArgs),
 }
@@ -228,6 +234,38 @@ struct StampArgs {
 }
 
 #[derive(clap::Args)]
+struct XmssKeygenArgs {
+    /// パラメータの組（RFC 8391・SP 800-208 の名前。例：XMSS-SHA2_10_256、XMSSMT-SHA2_20/2_256）
+    #[arg(long)]
+    param: String,
+    /// 秘密鍵（PKCS#8 DER）を書くファイル
+    #[arg(long)]
+    key_out: PathBuf,
+    /// 状態ファイルを書くファイル（設定のポリシーの xmss_state に書く）
+    #[arg(long)]
+    state_out: PathBuf,
+    /// 公開鍵（SubjectPublicKeyInfo の DER）を書くファイル
+    #[arg(long)]
+    pub_out: PathBuf,
+}
+
+#[derive(clap::Args)]
+struct LmsKeygenArgs {
+    /// 層の型（上の層から、カンマ区切り。例：H10/W8,H10/W8）。1 層の高さは 5 か 10
+    #[arg(long)]
+    levels: String,
+    /// 秘密鍵（PKCS#8 DER）を書くファイル
+    #[arg(long)]
+    key_out: PathBuf,
+    /// 状態ファイルを書くファイル（設定のポリシーの lms_state に書く）
+    #[arg(long)]
+    state_out: PathBuf,
+    /// 公開鍵（SubjectPublicKeyInfo の DER）を書くファイル
+    #[arg(long)]
+    pub_out: PathBuf,
+}
+
+#[derive(clap::Args)]
 struct HsmKeygenArgs {
     /// [hsm] を含む設定ファイル
     #[arg(long)]
@@ -238,13 +276,20 @@ struct HsmKeygenArgs {
     /// ML-DSA・SLH-DSA のアルゴリズム（ML-DSA-65 など）
     #[arg(
         long,
-        conflicts_with = "composite",
-        required_unless_present = "composite"
+        conflicts_with_all = ["composite", "lms_levels", "xmss_param"],
+        required_unless_present_any = ["composite", "lms_levels", "xmss_param"]
     )]
     algorithm: Option<String>,
     /// コンポジットのアルゴリズム（MLDSA65-ECDSA-P256-SHA512 など。既定は2つの鍵を作る方式1）
-    #[arg(long)]
+    #[arg(long, conflicts_with = "lms_levels")]
     composite: Option<String>,
+    /// HSS/LMS の鍵を作る。層の型を上の層から（H20/W8,H10/W8 など。CKM_HSS_KEY_PAIR_GEN）
+    #[arg(long, conflicts_with = "xmss_param")]
+    lms_levels: Option<String>,
+    /// XMSS・XMSS^MT の鍵を作る。組の名前（XMSS-SHA2_10_256、XMSSMT-SHA2_20/2_256 など。
+    /// CKM_XMSS_KEY_PAIR_GEN・CKM_XMSSMT_KEY_PAIR_GEN。`xmss` feature）
+    #[arg(long, conflicts_with = "composite")]
+    xmss_param: Option<String>,
     /// コンポジットを CKM_COMP_SIG の1つの鍵として作る（方式2。自作の疑似 HSM だけ）
     #[arg(long, requires = "composite", conflicts_with = "algorithm")]
     native: bool,
@@ -377,6 +422,8 @@ fn main() -> ExitCode {
         Cmd::Cbom(a) => done(run_cbom(a)),
         Cmd::Stamp(a) => run_stamp(a),
         Cmd::HsmKeygen(a) => done(run_hsm_keygen(a)),
+        Cmd::LmsKeygen(a) => done(run_lms_keygen(a)),
+        Cmd::XmssKeygen(a) => done(run_xmss_keygen(a)),
         Cmd::Verify(a) => done(run_verify(a)),
     };
     ExitCode::from(match result {
@@ -677,6 +724,8 @@ fn run_hsm_keygen(
         algorithm,
         composite,
         native,
+        lms_levels,
+        xmss_param,
         out,
     }: HsmKeygenArgs,
 ) -> Result<()> {
@@ -687,10 +736,36 @@ fn run_hsm_keygen(
         .context("設定ファイルに [hsm] がありません")?;
     let hsm = pqctsa::hsm::Hsm::open(hcfg)?;
     let (spki, name) = match (algorithm, composite) {
+        #[cfg(feature = "lms")]
+        (None, None) if lms_levels.is_some() => {
+            let levels = pqctsa::lms::parse_levels(lms_levels.as_deref().unwrap_or_default())?;
+            (
+                pqctsa::hsm::hss::generate_hss(&hsm, &levels, &label)?,
+                format!("HSS-LMS {}", pqctsa::lms::levels_name(&levels)),
+            )
+        }
+        #[cfg(not(feature = "lms"))]
+        (None, None) if lms_levels.is_some() => {
+            anyhow::bail!("HSS/LMS には lms 機能を付けてビルドしたときだけ対応します")
+        }
+        #[cfg(feature = "xmss")]
+        (None, None) if xmss_param.is_some() => {
+            let name = xmss_param.unwrap_or_default();
+            let p = pqctsa::xmss::XmssParam::from_name(&name)
+                .with_context(|| format!("知らない XMSS の組です: {name}"))?;
+            (pqctsa::hsm::xmss::generate_xmss(&hsm, p, &label)?, p.name())
+        }
+        #[cfg(not(feature = "xmss"))]
+        (None, None) if xmss_param.is_some() => {
+            anyhow::bail!("XMSS には xmss 機能を付けてビルドしたときだけ対応します")
+        }
         (Some(a), None) => {
             let alg = pqctsa::signer::Algorithm::from_name(&a)
                 .with_context(|| format!("アルゴリズム {a} を知りません"))?;
-            (pqctsa::hsm::generate_pq(&hsm, alg, &label)?, alg.name())
+            (
+                pqctsa::hsm::generate_pq(&hsm, alg, &label)?,
+                alg.name().to_string(),
+            )
         }
         (None, Some(c)) => {
             let alg = pqctsa::composite::CompositeAlg::ALL
@@ -702,9 +777,13 @@ fn run_hsm_keygen(
             } else {
                 pqctsa::hsm::generate_composite(&hsm, alg, &label)?
             };
-            (spki, alg.name())
+            (spki, alg.name().to_string())
         }
-        _ => anyhow::bail!("--algorithm か --composite のどちらか一方を指定してください"),
+        _ => {
+            anyhow::bail!(
+                "--algorithm、--composite、--lms-levels、--xmss-param のどれか 1 つを指定してください"
+            )
+        }
     };
     fs::write(&out, &spki).with_context(|| format!("公開鍵を書けません: {}", out.display()))?;
     println!(
@@ -712,6 +791,103 @@ fn run_hsm_keygen(
         out.display()
     );
     Ok(())
+}
+
+#[cfg(feature = "lms")]
+fn run_lms_keygen(
+    LmsKeygenArgs {
+        levels,
+        key_out,
+        state_out,
+        pub_out,
+    }: LmsKeygenArgs,
+) -> Result<()> {
+    let levels = pqctsa::lms::parse_levels(&levels)?;
+    anyhow::ensure!(
+        !pub_out.exists(),
+        "公開鍵のファイルがすでにあります: {}（上書きしません）",
+        pub_out.display()
+    );
+    let public = pqctsa::lms::generate_key_file(&levels, &key_out, &state_out)?;
+    fs::write(&pub_out, pqctsa::lms::spki_der(&public)?)
+        .with_context(|| format!("公開鍵を書けません: {}", pub_out.display()))?;
+    let total: u32 = levels.iter().map(|p| p.height()).sum();
+    println!(
+        "HSS/LMS の鍵を作りました: {}（{} 層、署名できる回数 2^{total} = {}）、秘密鍵 {}、状態ファイル {}、公開鍵 {}",
+        pqctsa::lms::levels_name(&levels),
+        levels.len(),
+        1u64 << total,
+        key_out.display(),
+        state_out.display(),
+        pub_out.display()
+    );
+    Ok(())
+}
+
+#[cfg(not(feature = "lms"))]
+fn run_lms_keygen(_: LmsKeygenArgs) -> Result<()> {
+    anyhow::bail!("lms-keygen を使うには `lms` feature を有効にしてビルドしてください")
+}
+
+#[cfg(feature = "xmss")]
+fn run_xmss_keygen(
+    XmssKeygenArgs {
+        param,
+        key_out,
+        state_out,
+        pub_out,
+    }: XmssKeygenArgs,
+) -> Result<()> {
+    use pqctsa::xmss;
+    let p = xmss::XmssParam::from_name(&param).with_context(|| {
+        format!("知らない XMSS の組です: {param}（例：XMSS-SHA2_10_256、XMSSMT-SHA2_20/2_256）")
+    })?;
+    anyhow::ensure!(
+        !pub_out.exists(),
+        "公開鍵のファイルがすでにあります: {}（上書きしません）",
+        pub_out.display()
+    );
+    let t = std::time::Instant::now();
+    let public = xmss::generate_key_file(p, &key_out, &state_out)?;
+    fs::write(&pub_out, xmss::spki_der(p.mt, &public)?)
+        .with_context(|| format!("公開鍵を書けません: {}", pub_out.display()))?;
+    println!(
+        "XMSS の鍵を作りました: {}（署名できる回数 2^{} = {}、{:.1} 秒）、秘密鍵 {}、状態ファイル {}、公開鍵 {}",
+        p.name(),
+        p.h,
+        p.capacity_u64(),
+        t.elapsed().as_secs_f64(),
+        key_out.display(),
+        state_out.display(),
+        pub_out.display()
+    );
+    if !p.sp800_208_approved() {
+        println!(
+            "注意: {} は SP 800-208 が承認していない組です（RFC 8391 だけのもの）",
+            p.name()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "xmss"))]
+fn run_xmss_keygen(_: XmssKeygenArgs) -> Result<()> {
+    anyhow::bail!("xmss-keygen を使うには `xmss` feature を有効にしてビルドしてください")
+}
+
+/// XMSS・XMSS^MT の検証の表示に添える組の名前と回数（ほかの方式では空）
+fn xmss_detail(alg: pqctsa::signer::Algorithm, cert: &Certificate) -> String {
+    use pqctsa::signer::Algorithm;
+    if !matches!(alg, Algorithm::Xmss | Algorithm::XmssMt) {
+        return String::new();
+    }
+    let pk = cert
+        .tbs_certificate()
+        .subject_public_key_info()
+        .subject_public_key
+        .raw_bytes();
+    pqctsa::xmss::describe_public_key(alg == Algorithm::XmssMt, pk)
+        .map_or_else(|_| String::new(), |d| format!("（{d}）"))
 }
 
 fn run_verify(
@@ -787,7 +963,12 @@ fn run_verify(
     for w in &v.warnings {
         println!("  警告: {w}");
     }
-    println!("  署名アルゴリズム: {}", v.algorithm.name());
+    // XMSS・XMSS^MT は、ハッシュと木の高さを公開鍵から読んで添える
+    println!(
+        "  署名アルゴリズム: {}{}",
+        v.algorithm.name(),
+        xmss_detail(v.algorithm, &v.signer_cert)
+    );
     println!("  ポリシー:         {}", t.policy);
     println!(
         "  通番:             0x{}",

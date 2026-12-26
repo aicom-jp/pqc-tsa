@@ -3,12 +3,14 @@
 #
 #   docker build -t pqctsa .
 #
-# ビルド：公式の Rust イメージ（Debian 13）。SLH-DSA も使えるようにする
+# ビルド：公式の Rust イメージ（Debian 13）。SLH-DSA も使えるようにする。
+# 状態のある署名（lms・xmss の機能）は入れない（状態ファイルがコンテナの操作で壊れやすいため。docs/docker.md）
 FROM rust:1.100.1-slim-trixie AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY pqhsm ./pqhsm
 COPY mldsa-lc ./mldsa-lc
+COPY p11-hss ./p11-hss
 COPY src ./src
 RUN cargo build --release --locked --features slh-dsa --bin pqctsa \
  && mkdir -p /out/var/lib/pqctsa

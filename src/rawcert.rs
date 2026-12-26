@@ -112,7 +112,7 @@ pub fn cert_pem(c: &Certificate) -> der::Result<String> {
     )?)
 }
 
-/// SignedData の DER（certificates なし）に、証明書を元のバイト列のまま入れる（[0] IMPLICIT CertificateSet）。
+/// SignedData の DER（certificates なし）に、証明書を元のバイト列のまま入れる（\[0\] IMPLICIT CertificateSet）。
 /// 証明書は DER の SET OF の順（符号化したバイト列の順）に並べる。
 ///
 /// # Errors

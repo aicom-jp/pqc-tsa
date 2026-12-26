@@ -5,19 +5,22 @@
 
 - **大きさのほとんどは、トークンに入れる証明書です。** ML-DSA とコンポジットは、証明書なしなら 3〜5 KiB です。証明書（TSA 証明書と中間 CA）を入れると 17〜20 KiB になります。
 - **SLH-DSA は署名そのものが大きくなります。** 証明書なしでも 8〜49 KiB です。f 系（速い代わりに署名が大きい）は、s 系より大きくなります。
+- **HSS/LMS・XMSS は、証明書なしなら 2〜6 KiB です。** 測った組では、ML-DSA と同じくらいか小さくなります。証明書ありで 32〜35 KiB になるのは、入れた TSA 証明書に試験用の SLH-DSA-SHA2-256s のルートの署名（約 29 KiB）が入っているためです。
 - **回線が細いと、転送の時間が発行の時間を上回ります。** 10 Mbps の回線では、ML-DSA でも転送に約 14〜17 ms かかります。発行の処理の 1 ms 未満より長い時間です。
 
 ## 測り方
 
 ```
 cargo run --release --features slh-dsa --example token_size
+cargo run --release --features slh-dsa,lms,xmss --example token_size   # HSS/LMS・XMSS も測る
 cargo run --release --features slh-dsa --example token_size -- --rate 50 --bandwidth 100 --limits 16384,65536
 ```
 
 - **対象：** 試験用の設定（`config/tsa.test.toml`・`tsa.test-composite.toml`・`tsa.test-slhdsa.toml`）にあるポリシーと、SLH-DSA の f 系 6 種です。合わせて 18 種です。
+- **HSS/LMS・XMSS：** `lms`・`xmss` の機能を付けると、HSS/LMS の `H10/W8`（1 層）と `H10/W8,H10/W8`（2 層）、`XMSS-SHA2_10_256`、`XMSSMT-SHA2_20/2_256` の 4 種も測ります。鍵は一時フォルダに作り、TSA 証明書は SLH-DSA と同じ試験用の SLH-DSA-SHA2-256s のルート（`testdata/pki/slhdsa/root.*`）で発行します。
 - **要求：** SHA-512 のハッシュと nonce を付けます。certReq は true（証明書あり）と false（証明書なし）の 2 通りです。
 - **大きさ：** 応答（TimeStampResp）全体のバイト数です。
-- **入れる証明書：** 設定に従います。ML-DSA とコンポジットは TSA 証明書と中間 CA の 2 枚です。SLH-DSA は TSA 証明書の 1 枚です。
+- **入れる証明書：** 設定に従います。ML-DSA とコンポジットは TSA 証明書と中間 CA の 2 枚です。SLH-DSA と HSS/LMS・XMSS は TSA 証明書の 1 枚です。
 - **前提を変える引数：**
   - `--rate`：1 秒あたりの発行件数。既定は 10 件です。
   - `--bandwidth`：回線の速さ。既定は 10 Mbps です。
@@ -25,7 +28,7 @@ cargo run --release --features slh-dsa --example token_size -- --rate 50 --bandw
 - **受信上限の既定値について：** よくある受信バッファの大きさを目安に置いたもので、特定のクライアントの上限ではありません。実際に使うクライアントの上限を渡して確かめてください。
 - **発行の処理の時間：** 道具も出しますが、SLH-DSA の s 系は 3 回しか測らないので、PC の状態で大きく揺れます。1 回目と 2 回目で、SHAKE-192s が 1.1 秒から 2.3 秒に、SHAKE-128s が 1.1 秒から 0.65 秒に変わりました。発行の時間は、回数を多く測る `examples/latency.rs`（`docs/performance-2026-12.md`）の値を使ってください。
 
-2026年12月17日に、Core Ultra 7 155U の PC（Windows 11）で測りました。
+2026年12月17日に、Core Ultra 7 155U の PC（Windows 11）で測りました。HSS/LMS・XMSS は 2026年12月25日に測りました（そのとき測り直した他の方式の大きさは、17日と同じでした）。
 
 ## 大きさと保存容量
 
@@ -45,6 +48,10 @@ cargo run --release --features slh-dsa --example token_size -- --rate 50 --bandw
 | SLH-DSA-SHA2-128f・SHAKE-128f | 46.8 | 17.3 | 47.9 |
 | SLH-DSA-SHA2-192f・SHAKE-192f | 65.0 | 35.5 | 66.6 |
 | SLH-DSA-SHA2-256f・SHAKE-256f | 78.9 | 49.4 | 80.8 |
+| HSS/LMS H10/W8（1 層） | 31.6 | 2.1 | 32.3 |
+| HSS/LMS H10/W8,H10/W8（2 層） | 33.0 | 3.5 | 33.8 |
+| XMSS-SHA2_10_256 | 32.6 | 3.1 | 33.4 |
+| XMSS^MT-SHA2_20/2_256 | 35.0 | 5.5 | 35.8 |
 
 SHA2 と SHAKE は、同じ強さなら署名の大きさが同じです。違うのは署名にかかる時間だけです。
 
@@ -66,6 +73,10 @@ SHA2 と SHAKE は、同じ強さなら署名の大きさが同じです。違�
 | SLH-DSA-128f | 38.4 | 3.84 |
 | SLH-DSA-192f | 53.3 | 5.33 |
 | SLH-DSA-256f | 64.6 | 6.46 |
+| HSS/LMS H10/W8（1 層） | 25.9 | 2.59 |
+| HSS/LMS H10/W8,H10/W8（2 層） | 27.1 | 2.71 |
+| XMSS-SHA2_10_256 | 26.7 | 2.67 |
+| XMSS^MT-SHA2_20/2_256 | 28.7 | 2.87 |
 
 転送の時間は、回線の速さに反比例します。100 Mbps なら 10 分の 1、1 Mbps なら 10 倍です。帯域は、件数に比例します。
 
@@ -79,12 +90,14 @@ SHA2 と SHAKE は、同じ強さなら署名の大きさが同じです。違�
 | SLH-DSA-128s | × / ○ | × / ○ | ○ / ○ |
 | SLH-DSA-192s・256s、128f | × / × | × / ○ | ○ / ○ |
 | SLH-DSA-192f・256f | × / × | × / × | × / ○ |
+| HSS/LMS H10/W8（1 層） | × / ○ | ○ / ○ | ○ / ○ |
+| HSS/LMS 2 層、XMSS、XMSS^MT | × / ○ | × / ○ | ○ / ○ |
 
-- 受信上限が 16 KiB のクライアントは、証明書ありではどの方式も受け取れません。証明書なし（certReq=false）なら、ML-DSA・コンポジット・SLH-DSA-128s は受け取れます。
+- 受信上限が 16 KiB のクライアントは、証明書ありではどの方式も受け取れません。証明書なし（certReq=false）なら、ML-DSA・コンポジット・SLH-DSA-128s・HSS/LMS・XMSS は受け取れます。
 - SLH-DSA の 192f・256f は、64 KiB の上限でも証明書ありでは受け取れません。
 
 ## 署名方式を選ぶときの目安
 
 - 保存の量が多い用途や、回線が細い用途では、ML-DSA かコンポジットが小さく済みます。
-- SLH-DSA を使うなら、大きさと時間の両方で s 系が扱いやすい方式です。128s は最も小さく速いですが、CRYPTREC 暗号リストの改定案（2026年10月の意見募集）の PQC リストには載っていません。
+- SLH-DSA を使うなら、大きさと時間の両方で s 系が扱いやすい方式です。128s は最も小さく速いですが、CRYPTREC 暗号リスト（2026年12月25日改定）の PQC リスト（表2）には載っていません。
 - 方式ごとの時間と大きさは、README の「署名方式ごとの時間と大きさ」にまとめています。

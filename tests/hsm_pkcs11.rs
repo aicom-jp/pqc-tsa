@@ -389,3 +389,156 @@ fn composite_tokens_from_hsm_keys() {
     let cfg = Config::load(&path).unwrap();
     assert!(Tsa::from_config_with_hsm(&cfg, Some(hsm)).is_err());
 }
+
+/// HSS/LMS：HSM で鍵を作り（CKM_HSS_KEY_PAIR_GEN）、署名（CKM_HSS）を HSM の外で検証できる。
+/// 署名のたびに HSM の残りの回数（CKA_HSS_KEYS_REMAINING）が 1 つ減り、同じ葉を二度使わない
+#[cfg(feature = "lms")]
+#[test]
+fn hss_keys_sign_verify_and_count_down() {
+    use pqctsa::{config::CompositeKeyMode, lms};
+    let hsm = hsm_or_skip!();
+    let levels = lms::parse_levels("H5/W8,H5/W4").unwrap();
+    let l = label("hss");
+    let spki_der = hsm::hss::generate_hss(hsm, &levels, &l).unwrap();
+    let s = spki(&spki_der);
+    assert_eq!(s.algorithm.oid, Algorithm::HssLms.oid());
+    assert!(
+        s.algorithm.parameters.is_none(),
+        "RFC 9802：parameters は省く"
+    );
+    let pk = s.subject_public_key.raw_bytes().to_vec();
+    assert_eq!(pk.len(), 60, "HSS の公開鍵（L ‖ LMS の公開鍵）");
+
+    let signer = hsm::hss::load_hss(hsm, &l).unwrap();
+    assert_eq!(signer.levels(), levels.as_slice());
+    assert_eq!(signer.public_key(), pk);
+    assert_eq!(signer.remaining(), Some(1024));
+    // TSA と同じ読み込みの経路（試しの署名をしないので、残りの回数は減らない）
+    let ts =
+        hsm::load_token_signer(hsm, Algorithm::HssLms, &l, CompositeKeyMode::default()).unwrap();
+    assert_eq!(ts.algorithm(), Algorithm::HssLms);
+    assert_eq!(signer.remaining(), Some(1024));
+
+    let mut leaves = std::collections::HashSet::new();
+    for i in 0..40u32 {
+        let msg = format!("PQC TSA: HSS {i}");
+        let sig = ts.sign(msg.as_bytes()).unwrap();
+        lms::verify(&pk, msg.as_bytes(), &sig).unwrap();
+        assert!(lms::verify(&pk, b"other", &sig).is_err());
+        // いちばん下の層の q（署名の末尾の LMS の署名の先頭）。Nspk ‖ (下の層の署名 ‖ 公開鍵) ‖ 最後の署名
+        let bottom = &sig[sig.len() - lms::LmsParam::parse("H5/W4").unwrap().sig_len()..];
+        let q = u32::from_be_bytes(bottom[..4].try_into().unwrap());
+        // 上の層の署名の q（Nspk の直後）
+        let upper = &sig[4..8];
+        assert!(
+            leaves.insert((upper.to_vec(), q)),
+            "葉を二度使いました（{i}）"
+        );
+        assert_eq!(q, i % 32, "下の層の葉は前から順に使う");
+    }
+    assert_eq!(signer.remaining(), Some(1024 - 40));
+    eprintln!(
+        "  HSS-LMS {}：HSM で 40 回署名し、外で検証できた（{} バイト、残り {:?} 回）",
+        lms::levels_name(&levels),
+        ts.sign(b"size").unwrap().len(),
+        signer.remaining()
+    );
+}
+
+/// HSS/LMS：使い切った鍵では署名できない（CKR_KEY_EXHAUSTED）。HSS の鍵をほかの経路では作れず、読み込めない
+#[cfg(feature = "lms")]
+#[test]
+fn hss_exhaustion_and_misuse_are_rejected() {
+    use pqctsa::lms;
+    let hsm = hsm_or_skip!();
+    let l = label("hss1");
+    hsm::hss::generate_hss(hsm, &lms::parse_levels("H5/W8").unwrap(), &l).unwrap();
+    let signer = hsm::hss::load_hss(hsm, &l).unwrap();
+    for _ in 0..32 {
+        signer.sign(b"x").unwrap();
+    }
+    assert_eq!(signer.remaining(), Some(0));
+    let e = format!("{:#}", signer.sign(b"x").unwrap_err());
+    assert!(e.contains("0x00000203"), "CKR_KEY_EXHAUSTED のはず: {e}");
+
+    // 同じラベルでは作れない。ML-DSA・SLH-DSA の経路では作れず、読み込めない
+    assert!(hsm::hss::generate_hss(hsm, &lms::parse_levels("H5/W8").unwrap(), &l).is_err());
+    assert!(hsm::generate_pq(hsm, Algorithm::HssLms, &label("hss2")).is_err());
+    assert!(hsm::load_signer(hsm, Algorithm::HssLms, &l).is_err());
+    // ML-DSA の鍵を HSS として読み込めない
+    let m = label("hss3");
+    hsm::generate_pq(hsm, Algorithm::MlDsa65, &m).unwrap();
+    assert!(hsm::hss::load_hss(hsm, &m).is_err());
+    // 層の数の範囲外
+    assert!(hsm::hss::generate_hss(hsm, &[], &label("hss4")).is_err());
+}
+
+/// XMSS・XMSS^MT：HSM で鍵を作り（CKM_XMSS_KEY_PAIR_GEN・CKM_XMSSMT_KEY_PAIR_GEN、組は CKA_PARAMETER_SET）、
+/// 署名（CKM_XMSS・CKM_XMSSMT）を HSM の外で検証できる。番号は前から順に使い、同じ番号を二度使わない。
+/// PKCS#11 には XMSS の残りの回数の属性がないので、番号は署名の先頭から読んで確かめる
+#[cfg(feature = "xmss")]
+#[test]
+fn xmss_keys_sign_verify_in_order() {
+    use pqctsa::{config::CompositeKeyMode, xmss};
+    let hsm = hsm_or_skip!();
+    for (name, alg) in [
+        ("XMSS-SHA2_10_256", Algorithm::Xmss),
+        ("XMSSMT-SHA2_20/4_256", Algorithm::XmssMt),
+        ("XMSS-SHAKE256_10_192", Algorithm::Xmss),
+    ] {
+        let p = xmss::XmssParam::from_name(name).unwrap();
+        let l = label("xmss");
+        let spki_der = hsm::xmss::generate_xmss(hsm, p, &l).unwrap();
+        let s = spki(&spki_der);
+        assert_eq!(s.algorithm.oid, alg.oid());
+        assert!(
+            s.algorithm.parameters.is_none(),
+            "RFC 9802：parameters は省く"
+        );
+        let pk = s.subject_public_key.raw_bytes().to_vec();
+        assert_eq!(pk.len(), p.public_key_len());
+
+        let signer = hsm::xmss::load_xmss(hsm, p.mt, &l).unwrap();
+        assert_eq!(signer.param(), p);
+        let ts = hsm::load_token_signer(hsm, alg, &l, CompositeKeyMode::default()).unwrap();
+        assert_eq!(ts.algorithm(), alg);
+        assert_eq!(ts.public_key(), pk);
+        for i in 0..40u64 {
+            let msg = format!("PQC TSA: {name} {i}");
+            let sig = ts.sign(msg.as_bytes()).unwrap();
+            assert_eq!(sig.len(), p.signature_len());
+            xmss::verify(p.mt, &pk, msg.as_bytes(), &sig).unwrap();
+            assert!(xmss::verify(p.mt, &pk, b"other", &sig).is_err());
+            let idx = sig[..p.idx_len()]
+                .iter()
+                .fold(0u64, |a, &b| (a << 8) | u64::from(b));
+            assert_eq!(idx, i, "番号は前から順に使う");
+        }
+        // 読み込み直しても、番号は戻らない（HSM が持つ）
+        let again = hsm::xmss::load_xmss(hsm, p.mt, &l).unwrap();
+        let sig = again.sign(b"after reload").unwrap();
+        assert_eq!(sig[..p.idx_len()].last(), Some(&40));
+        eprintln!(
+            "  {name}：HSM で 41 回署名し、外で検証できた（{} バイト）",
+            sig.len()
+        );
+    }
+}
+
+/// XMSS：XMSS の鍵を XMSS^MT・HSS・ML-DSA として読み込めず、ほかの経路でも作れない。同じラベルでは作れない
+#[cfg(feature = "xmss")]
+#[test]
+fn xmss_misuse_is_rejected() {
+    use pqctsa::xmss;
+    let hsm = hsm_or_skip!();
+    let p = xmss::XmssParam::from_name("XMSS-SHA2_10_256").unwrap();
+    let l = label("xmss1");
+    hsm::xmss::generate_xmss(hsm, p, &l).unwrap();
+    assert!(hsm::xmss::generate_xmss(hsm, p, &l).is_err());
+    assert!(hsm::xmss::load_xmss(hsm, true, &l).is_err());
+    assert!(hsm::load_signer(hsm, Algorithm::Xmss, &l).is_err());
+    assert!(hsm::generate_pq(hsm, Algorithm::Xmss, &label("xmss2")).is_err());
+    let m = label("xmss3");
+    hsm::generate_pq(hsm, Algorithm::MlDsa65, &m).unwrap();
+    assert!(hsm::xmss::load_xmss(hsm, false, &m).is_err());
+}

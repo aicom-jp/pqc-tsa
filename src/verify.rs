@@ -199,6 +199,9 @@ pub fn verify_token_with(
         let cert = signer_cert(si, &token_certs, extra_cert).kind(ErrorKind::Certificate)?;
         // 署名者の証明書：EKU と、genTime での有効期間（RFC 3161 §2.3、RFC 5280）
         check_timestamping_eku(&cert).context("署名者の証明書を TSA に使えません")?;
+        check_key_profile(&cert, false)
+            .kind(ErrorKind::Certificate)
+            .context("署名者の証明書を TSA に使えません")?;
         check_validity(&cert, tst.gen_time.datetime())
             .context("genTime に署名者の証明書が有効ではありません")?;
         check_tsa_name(&tst, &cert)?;
@@ -284,15 +287,31 @@ fn signer_algorithms(si: &SignerInfo) -> Result<(Algorithm, DigestAlg)> {
     );
     let digest_alg = DigestAlg::from_oid(&si.digest_alg.oid)
         .ok_or_else(|| anyhow!("対応していないハッシュです: {}", si.digest_alg.oid))?;
+    // SHA-2 の parameters は省略と NULL のどちらも受け入れる（RFC 5754 2 章）。ほかのハッシュは省略だけ
+    // （SHAKE は RFC 8702）。署名アルゴリズムの parameters（上で省略を求める）とは別の決まり
+    let null_ok = matches!(
+        digest_alg,
+        DigestAlg::Sha256 | DigestAlg::Sha384 | DigestAlg::Sha512
+    );
     ensure!(
-        si.digest_alg.parameters.is_none(),
+        si.digest_alg.parameters.as_ref().is_none_or(|p| null_ok
+            && der::Tagged::tag(p) == der::Tag::Null
+            && p.value().is_empty()),
         "digestAlgorithm に parameters があります"
     );
     // digestAlgorithm の強さ（署名属性があるとき。pqctsa のトークンは必ず署名属性を持つ）
+    // - HSS/LMS：木のハッシュと同じでなければならない（RFC 9708 5 章の MUST。対応する木のハッシュは SHA-256 だけ）
     // - コンポジット：PH と同じでなければならない（RFC 10082 の MUST）
     // - ML-DSA：パラメータセットの強さ λ に対し、出力が 2λ ビット以上（RFC 9882 3.3 節の表 1。検証側の拒否は MAY だが拒否する）
     // - SLH-DSA：木のハッシュの 2 倍以上の出力（RFC 9814 4 章の MUST）
-    if algorithm.composite().is_some() {
+    if algorithm == Algorithm::HssLms {
+        ensure!(
+            digest_alg == algorithm.digest_algorithm(),
+            "digestAlgorithm（{}）が HSS/LMS の木のハッシュ（{}）と一致しません（RFC 9708 5 章）",
+            digest_alg.name(),
+            algorithm.digest_algorithm().name()
+        );
+    } else if algorithm.composite().is_some() {
         ensure!(
             digest_alg == algorithm.digest_algorithm(),
             "digestAlgorithm（{}）が {} の PH と一致しません",
@@ -508,7 +527,7 @@ pub fn check_tsa_name(tst: &TstInfo, cert: &Certificate) -> crate::Result<()> {
 }
 
 /// 署名者の証明書から信頼点までのチェーンを作って確かめる。
-/// 各段で発行者名の一致・署名・CA であること（basicConstraints の cA、keyUsage があれば keyCertSign）・
+/// 各段で発行者名の一致・署名・CA であること（basicConstraints の cA、keyUsage の keyCertSign。CA の keyUsage は必須）・
 /// 時刻 `at` での有効期間を確かめる。信頼点の証明書そのもの（バイト列の一致）に着いたら成功。
 /// 証明書とその発行者の組を、署名者から信頼点の手前まで返す（失効の確認に使う）。
 fn check_path(
@@ -562,6 +581,49 @@ fn check_path(
     bail!("チェーンが長すぎます（{MAX_CHAIN} 段まで）")
 }
 
+/// 証明書の公開鍵と鍵用途の形（RFC 9881・RFC 9909・RFC 9708 4 章・RFC 9802 6 章・RFC 10073・RFC 5280 4.2.1.3）。
+///
+/// - 公開鍵のアルゴリズムの parameters は省略（pqctsa の扱うどの方式も parameters を持たない）
+/// - keyUsage に認める用途は、TSA の証明書（`ca` が false）では digitalSignature・nonRepudiation・cRLSign、
+///   CA の証明書ではこれに keyCertSign を足したものだけ（RFC 9708 4 章・RFC 9802 6 章の役割ごとの決まり。
+///   keyCertSign は CA にだけ認める RFC 5280 4.2.1.3 とも合う）。ほかの方式の RFC が禁じる暗号化・鍵共有の
+///   用途もこれで拒否する
+/// - TSA の証明書では digitalSignature か nonRepudiation を含む。CA の keyCertSign・cRLSign は、
+///   それぞれ証明書・CRL を確かめるところで見る
+/// - CA の証明書には keyUsage があることを求める（RFC 5280 4.2.1.3 の MUST）。TSA の証明書では、
+///   keyUsage がないことは拒否しない（用途は RFC 3161 の extendedKeyUsage の timeStamping で確かめる）
+pub(crate) fn check_key_profile(cert: &Certificate, ca: bool) -> Result<()> {
+    let tbs = cert.tbs_certificate();
+    let name = tbs.subject().to_string();
+    ensure!(
+        tbs.subject_public_key_info().algorithm.parameters.is_none(),
+        "{name} の公開鍵のアルゴリズムに parameters があります"
+    );
+    let Some((_, ku)) = tbs.get_extension::<KeyUsage>()? else {
+        ensure!(
+            !ca,
+            "{name} は CA ですが keyUsage がありません（RFC 5280 4.2.1.3）"
+        );
+        return Ok(());
+    };
+    let mut allowed = KeyUsages::DigitalSignature | KeyUsages::NonRepudiation | KeyUsages::CRLSign;
+    if ca {
+        allowed |= KeyUsages::KeyCertSign;
+    }
+    let extra = ku.0 & !allowed;
+    ensure!(
+        extra.is_empty(),
+        "{name} の keyUsage に、{}の署名の鍵には認められない用途があります（{extra:?}）",
+        if ca { "CA " } else { "TSA " }
+    );
+    ensure!(
+        ca || ku.0.contains(KeyUsages::DigitalSignature)
+            || ku.0.contains(KeyUsages::NonRepudiation),
+        "{name} の keyUsage に digitalSignature も nonRepudiation もありません"
+    );
+    Ok(())
+}
+
 /// `child` が `issuer` から発行されたこと（署名）、`issuer` が CA で、時刻 `at` に有効であること
 fn check_issued_by(
     child: &Certificate,
@@ -571,7 +633,7 @@ fn check_issued_by(
     let name = issuer.tbs_certificate().subject().to_string();
     let alg = Algorithm::from_oid(&child.signature_algorithm().oid).with_context(|| {
         format!(
-            "{name} の署名方式（{}）で検証できません",
+            "{name} の署名方式（{}）は、pqctsa が扱う PQC（またはコンポジット）の署名方式ではないので受け入れません（チェーンに従来方式の署名があると、量子計算機に耐えません）",
             child.signature_algorithm().oid
         )
     })?;
@@ -579,6 +641,17 @@ fn check_issued_by(
     ensure!(
         pk.algorithm.oid == alg.oid(),
         "{name} の鍵のアルゴリズムが署名と一致しません"
+    );
+    // 証明書の署名方式：内（tbsCertificate.signature）と外が同じで（RFC 5280 4.1.1.2）、parameters は省略
+    ensure!(
+        child.tbs_certificate().signature() == child.signature_algorithm(),
+        "{} の署名方式が内外で一致しません",
+        child.tbs_certificate().subject()
+    );
+    ensure!(
+        child.signature_algorithm().parameters.is_none(),
+        "{} の署名方式に parameters があります",
+        child.tbs_certificate().subject()
     );
     verify_signature(
         alg,
@@ -594,6 +667,8 @@ fn check_issued_by(
         Some((_, bc)) if bc.ca => {}
         _ => bail!("{name} は CA ではありません（basicConstraints の cA）"),
     }
+    check_key_profile(issuer, true)?;
+    // keyUsage があることは check_key_profile で確かめた
     if let Some((_, ku)) = issuer.tbs_certificate().get_extension::<KeyUsage>()? {
         ensure!(
             ku.0.contains(KeyUsages::KeyCertSign),
@@ -697,4 +772,67 @@ pub fn check_against_data(v: &Verified, data: &[u8]) -> crate::Result<()> {
         );
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 試験用の証明書の keyUsage の BIT STRING（4 バイト）を `ku` に替える（署名は確かめないので壊れてよい）
+    fn with_key_usage(file: &str, ku: [u8; 4]) -> Certificate {
+        let mut d = std::fs::read(format!(
+            "{}/testdata/pki/mldsa/{file}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let pat = [0x06, 0x03, 0x55, 0x1d, 0x0f, 0x01, 0x01, 0xff, 0x04, 0x04];
+        let at = d.windows(pat.len()).position(|w| w == pat).unwrap() + pat.len();
+        d[at..at + 4].copy_from_slice(&ku);
+        Certificate::from_der(&d).unwrap()
+    }
+
+    /// 試験用の証明書の keyUsage の OID を、知られていない OID（2.5.29.63）に替えて、keyUsage がない証明書にする
+    fn without_key_usage(file: &str) -> Certificate {
+        let mut d = std::fs::read(format!(
+            "{}/testdata/pki/mldsa/{file}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let pat = [0x06, 0x03, 0x55, 0x1d, 0x0f];
+        let at = d.windows(pat.len()).position(|w| w == pat).unwrap();
+        d[at + 4] = 0x3f;
+        Certificate::from_der(&d).unwrap()
+    }
+
+    /// keyUsage：役割ごとに認める用途だけを受け入れる（RFC 9708 4 章・RFC 9802 6 章・RFC 5280 4.2.1.3）
+    #[test]
+    fn key_usage_profile() {
+        let tsa = |ku| check_key_profile(&with_key_usage("tsa-65.der", ku), false);
+        let ca = |ku| check_key_profile(&with_key_usage("inter.der", ku), true);
+        // そのまま（TSA は digitalSignature、CA は keyCertSign・cRLSign）
+        tsa([3, 2, 7, 0x80]).unwrap();
+        ca([3, 2, 1, 0x06]).unwrap();
+        // nonRepudiation だけの TSA、digitalSignature と cRLSign の TSA は受け入れる
+        tsa([3, 2, 6, 0x40]).unwrap();
+        tsa([3, 2, 1, 0x82]).unwrap();
+        // CA は digitalSignature・nonRepudiation も持ってよい
+        ca([3, 2, 1, 0xc6]).unwrap();
+        // keyEncipherment（TSA）・keyAgreement（CA）は拒否する
+        let e = tsa([3, 2, 5, 0xa0]).unwrap_err();
+        assert!(format!("{e:#}").contains("認められない用途"), "{e:#}");
+        let e = ca([3, 2, 1, 0x0e]).unwrap_err();
+        assert!(format!("{e:#}").contains("認められない用途"), "{e:#}");
+        // TSA に keyCertSign は認めない（digitalSignature と一緒でも、keyCertSign だけでも）
+        let e = tsa([3, 2, 2, 0x84]).unwrap_err();
+        assert!(format!("{e:#}").contains("認められない用途"), "{e:#}");
+        let e = tsa([3, 2, 2, 0x04]).unwrap_err();
+        assert!(format!("{e:#}").contains("認められない用途"), "{e:#}");
+        // cRLSign だけの TSA は拒否する
+        let e = tsa([3, 2, 1, 0x02]).unwrap_err();
+        assert!(format!("{e:#}").contains("digitalSignature も"), "{e:#}");
+        // keyUsage がない：TSA は受け入れ、CA は拒否する
+        check_key_profile(&without_key_usage("tsa-65.der"), false).unwrap();
+        let e = check_key_profile(&without_key_usage("inter.der"), true).unwrap_err();
+        assert!(format!("{e:#}").contains("keyUsage がありません"), "{e:#}");
+    }
 }

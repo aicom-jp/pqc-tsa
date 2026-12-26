@@ -21,6 +21,7 @@ pqctsa は、耐量子計算機暗号（PQC）の署名でタイムスタンプ�
 | 採番（通番）の準備をする | `pqctsa serial-init` |
 | 暗号の構成の一覧（CBOM）を出す | `pqctsa cbom` |
 | HSM の中で鍵を作る | `pqctsa hsm-keygen` |
+| 状態のある署名（HSS/LMS・XMSS）の鍵を鍵ファイルで作る | `pqctsa lms-keygen`、`pqctsa xmss-keygen`（5.7.1・5.7.2 節） |
 
 使える署名方式は次のとおりです。
 
@@ -29,6 +30,8 @@ pqctsa は、耐量子計算機暗号（PQC）の署名でタイムスタンプ�
 | ML-DSA-44・65・87 | FIPS 204、RFC 9882 | `ml-dsa-87` |
 | SLH-DSA（SHA2・SHAKE の 128・192・256、s・f の 12 種） | FIPS 205、RFC 9814 | `slh-dsa-sha2-128s` |
 | コンポジット ML-DSA（RFC 10073 の 18 種のうち 15 種） | RFC 10073、RFC 10082 | `MLDSA87-ECDSA-P384-SHA512` |
+| HSS/LMS（SHA-256、1〜8 層。`lms` 機能） | RFC 8554、RFC 9708、RFC 9802 | `HSS-LMS` |
+| XMSS・XMSS^MT（発行は `xmss` 機能で、試験と評価のため） | RFC 8391、NIST SP 800-208、RFC 9802 | `XMSS`、`XMSSMT` |
 
 使い勝手は `openssl ts` に合わせています（`query` は `-query`、`reply` は `-reply`、`verify` は `-verify` に当たります）。オプションは `-data` のように「-」1 つでも、`--data` のように「--」でも書けます。
 
@@ -48,7 +51,10 @@ pqctsa は、耐量子計算機暗号（PQC）の署名でタイムスタンプ�
 ```sh
 cargo build --release                       # ML-DSA とコンポジット
 cargo build --release --features slh-dsa    # SLH-DSA も使う
+cargo build --release --features slh-dsa,lms,xmss   # HSS/LMS・XMSS も使う（5.7.1・5.7.2 節）
 ```
+
+HSS/LMS は、発行にも検証にも `lms` の機能が要ります。XMSS・XMSS^MT の検証は機能なしでもでき、発行には `xmss` の機能が要ります。
 
 実行ファイルは `target/release/pqctsa`（Windows では `target\release\pqctsa.exe`）にできます。このマニュアルでは、`pqctsa` と書きます。
 
@@ -68,6 +74,8 @@ pqctsa serial-init -config config/tsa.test.toml -node-id 1 -generation 1
 
 - タイムスタンプの通番が重ならないように、ノード番号と世代の組で採番します。一度使った組は、もう使えません。
 - もう一度同じコマンドを実行すると、「採番の状態ファイルがすでにあります」と出て止まります。作り直すときは、状態ファイルを別の場所に移してから、世代を 1 つ上げて初期化します。
+- 状態ファイルは、停電に強い形（大きさの決まった 1024 バイトのファイルに、チェックサム付きの 2 つの枠）で書きます。手で書き換えないでください。片方の枠のチェックサムが合わなくなると、その枠は壊れたものとして扱い、注意を表示して、1 回分の予約（`reserve`）を飛ばして続けます。注意が出たら、ディスクの故障がないか確かめてください。両方が合わなくなると起動しません。予約の幅を書いていない以前の形の枠しか読めないときも、どこまで使ったか分からないので起動しません。
+- 0.1.0（2026年12月24日より前の pqctsa）で作った状態ファイル（TOML だけの形）は読めません（「採番の状態ファイルの形が違います」）。状態ファイルを別の場所に移し、世代を 1 つ上げて初期化し直してください。
 
 ### 3.2 要求を作る
 
@@ -205,8 +213,10 @@ OpenSSL 3.5 以降の `openssl ts -verify` は、PQC の署名のタイムスタ
 ```sh
 openssl ts -reply -in resp.tsr -token_out -out token.der
 openssl cms -verify -inform DER -in token.der -binary \
-  -CAfile testdata/pki/mldsa/root.pem -purpose timestampsign -out /dev/null
+  -CAfile testdata/pki/mldsa/root.pem -purpose timestampsign > /dev/null
 ```
+
+署名したデータ（TSTInfo）は標準出力に出るので、シェルで捨てます。Windows のネイティブ版の OpenSSL では、`-out /dev/null` はファイルを開けずに失敗することがあります。
 
 `cms -verify` は、要求との対応や、データのハッシュ値との照合はしません。コンポジットの証明書は、OpenSSL ではまだ読めません。詳しくは `samples/README.md` を見てください。
 
@@ -337,6 +347,48 @@ cert = "tsa.der"
 
 詳しくは `docs/hsm-design.md` を見てください。
 
+HSS/LMS の鍵は `-lms-levels` で層の型を上の層から指定して作ります（`lms` 機能でビルドしたとき）。
+
+```sh
+PQCTSA_HSM_PIN=... pqctsa hsm-keygen -config tsa.toml -label tsa-lms -lms-levels H10/W8,H10/W8 -out tsa-lms.pub.der
+```
+
+XMSS・XMSS^MT の鍵は `-xmss-param` で組の名前を指定して作ります（`xmss` 機能でビルドしたとき）。HSM が `CKM_XMSS_KEY_PAIR_GEN`・`CKM_XMSSMT_KEY_PAIR_GEN` に対応している必要があります（本物の HSM では確かめていません）。
+
+```sh
+PQCTSA_HSM_PIN=... pqctsa hsm-keygen -config tsa.toml -label tsa-xmss -xmss-param XMSSMT-SHA2_20/2_256 -out tsa-xmss.pub.der
+```
+
+### 5.7.1 HSS/LMS を鍵ファイルで使う（試験と評価）
+
+HSS/LMS は状態のある署名方式です。同じ葉で 2 回署名すると、署名を偽造されるおそれがあります。
+鍵ファイルで使うときは、秘密鍵と一緒に状態ファイルを作り、設定の `lms_state` に書きます。
+
+```sh
+# 2^20 回署名できる鍵（1 層の高さは 10 まで。層を重ねて回数を増やす）
+pqctsa lms-keygen -levels H10/W8,H10/W8 -key-out tsa-lms.p8 -state-out tsa-lms.state -pub-out tsa-lms.pub.der
+```
+
+- **状態ファイルをバックアップから戻したり、別の台に写して使ったりしてはいけません。** 使った葉をもう一度使うことになります。仮想マシンのスナップショットからの復元も同じです。
+- 状態ファイルを失ったら、その鍵は使わずに新しい鍵に切り替えます。
+- 同じ鍵ファイルを 2 つのポリシーに書くと、設定の読み込みで拒否します。
+- 状態ファイルは手で書き換えません。片方の枠のチェックサムが合わなくなると、注意を表示して、1 回分の予約を飛ばして続けます（その分の葉は使えなくなります）。両方が合わなくなったとき、予約の幅を書いていない以前の形の枠しか読めないときは起動しません。
+- 詳しくは `docs/lms-design.md` を見てください。
+
+### 5.7.2 XMSS・XMSS^MT を鍵ファイルで使う（試験と評価）
+
+XMSS も状態のある署名方式です。使い方と注意は HSS/LMS と同じで、設定には `xmss_state` を書きます（`xmss` 機能でビルドしたとき）。
+
+```sh
+# 2^20 回署名できる鍵（XMSS^MT、2 層、1 層の高さ 10）
+pqctsa xmss-keygen -param XMSSMT-SHA2_20/2_256 -key-out tsa-xmss.p8 -state-out tsa-xmss.state -pub-out tsa-xmss.pub.der
+```
+
+- 組の名前は RFC 8391・SP 800-208 のもの（`XMSS-SHA2_10_256`、`XMSSMT-SHAKE256_40/4_256` など）。SP 800-208 が承認しない組（SHA-512・SHAKE128 など）では注意を表示します。
+- 1 層の木の高さが 20 の組（`XMSS-SHA2_20_256`、`XMSSMT-SHA2_40/2_256` など）は、鍵の生成と TSA の起動にそれぞれ約 2 分かかり、約 130 MB を使います。
+- **状態ファイルをバックアップから戻したり、別の台に写して使ったりしてはいけません。**
+- 秘密鍵の形は pqctsa だけのもので、ほかの実装では読めません。CMS での XMSS の使い方には規格がありません。決まっていないこと・確かめていないことは `docs/xmss-design.md` 7 章を見てください。
+
 ### 5.8 暗号の構成の一覧（CBOM）を出す
 
 ```sh
@@ -373,10 +425,14 @@ pqctsa cbom -config tsa.toml -out cbom.json
 | 項目 | 意味 | 既定 |
 | --- | --- | --- |
 | `oid` | ポリシーの OID。トークンに書き、要求の指定と照らし合わせる | （必須） |
-| `algorithm` | 署名方式（大文字小文字は区別しない。`ml-dsa-87`、`slh-dsa-sha2-128s`、`MLDSA87-ECDSA-P384-SHA512` など） | （必須） |
+| `algorithm` | 署名方式（大文字小文字は区別しない。`ml-dsa-87`、`slh-dsa-sha2-128s`、`MLDSA87-ECDSA-P384-SHA512`、`HSS-LMS`、`XMSS`、`XMSSMT` など） | （必須） |
 | `key` | 秘密鍵のファイル（DER の PKCS#8）。`hsm_key` とどちらか一方 | — |
 | `hsm_key` | HSM の鍵のラベル。`key` とどちらか一方 | — |
 | `hsm_composite` | HSM でのコンポジットの鍵の持ち方（`pair` か `native`） | — |
+| `lms_state` | HSS-LMS の鍵ファイルの状態ファイル。HSS-LMS を `key` で使うときは必須。バックアップから戻さない | — |
+| `lms_reserve` | HSS-LMS の鍵ファイルで、一度に予約する番号の数。再起動すると、予約して使わなかった番号は捨てる | 100 |
+| `xmss_state` | XMSS・XMSSMT の鍵ファイルの状態ファイル。XMSS・XMSSMT を `key` で使うときは必須。バックアップから戻さない | — |
+| `xmss_reserve` | XMSS・XMSSMT の鍵ファイルで、一度に予約する番号の数 | 100 |
 | `cert` | TSA の証明書（DER） | （必須） |
 | `chain` | 中間 CA の証明書（DER）。TSA の証明書の発行元から順に、ルートの直下まで | なし |
 | `root` | ルート CA の証明書（DER）。書くと起動時に連なりを確かめる。`include_certs = "root"` のときは必須 | なし |
@@ -413,7 +469,9 @@ pqctsa cbom -config tsa.toml -out cbom.json
 | `serial-init` | `-config`、`-node-id`、`-generation` |
 | `serve` | `-config`、`-listen`、`-rate-limit`、`-read-timeout`、`-connection-timeout`、`-max-connections` |
 | `cbom` | `-config`、`-out` |
-| `hsm-keygen` | `-config`、`-label`、`-algorithm` か `-composite`、`-native`、`-out` |
+| `hsm-keygen` | `-config`、`-label`、`-algorithm`・`-composite`・`-lms-levels`・`-xmss-param` のどれか、`-native`、`-out` |
+| `lms-keygen` | `-levels`、`-key-out`、`-state-out`、`-pub-out`（`lms` 機能） |
+| `xmss-keygen` | `-param`、`-key-out`、`-state-out`、`-pub-out`（`xmss` 機能） |
 
 各オプションの説明は `pqctsa <コマンド> --help` で見られます。
 
@@ -433,18 +491,25 @@ pqctsa cbom -config tsa.toml -out cbom.json
 
 | もの | 使い道 |
 | --- | --- |
-| `samples/` | 見本のタイムスタンプ（ML-DSA の 3 種、SLH-DSA、コンポジット、失効した証明書）と、その確かめ方（`samples/README.md`） |
-| `cargo run --release --features slh-dsa --example token_size` | トークンの大きさが、転送の時間、保存容量、受け取る側の上限に与える影響を、方式ごとに計算する |
+| `samples/` | 見本のタイムスタンプ 44 件（ML-DSA・SLH-DSA・コンポジット・HSS/LMS・XMSS の正しいもの、要求の形の違い、証明書の連なり、失効、検証で拒否すべきもの）と、その確かめ方（`samples/README.md`） |
+| `cargo run --release --features slh-dsa,lms,xmss --example token_size` | トークンの大きさが、転送の時間、保存容量、受け取る側の上限に与える影響を、方式ごとに計算する（`lms`・`xmss` を付けないと HSS/LMS・XMSS は飛ばす） |
 | `cargo run --release --features slh-dsa --example latency` | 1 件の発行にかかる時間を、方式ごとに測る |
+| `cargo run --release --features slh-dsa,lms,xmss --example latency_hbs` | HSS/LMS・XMSS の鍵の生成、起動、1 件の発行にかかる時間を測る |
 | `scripts/make-test-ca.sh` など | 試験用の CA と証明書を作り直す |
 | `scripts/check-samples.sh` | 見本を pqctsa・OpenSSL・Bouncy Castle で確かめる |
 | `scripts/interop-openssl.sh`、`scripts/interop-bc.sh` | OpenSSL、Bouncy Castle との相互運用を確かめる |
+| `scripts/interop-bc-lms.sh`、`scripts/interop-bc-xmss.sh` | Bouncy Castle との HSS/LMS・XMSS の相互運用を確かめる（先に `interop-bc.sh` で Bouncy Castle の jar を取る） |
 
 ## 9. 困ったとき
 
 | 表示 | 原因と対処 |
 | --- | --- |
 | 採番の状態ファイルがすでにあります | `serial-init` をもう一度実行した。初期化は最初の 1 回だけでよい。作り直すときは、状態ファイルを移してから世代を上げる |
+| 採番の状態ファイルの形が違います | 0.1.0（2026年12月24日より前の pqctsa）で作った状態ファイル。状態ファイルを移し、世代を 1 つ上げて `serial-init` する |
+| 採番の状態ファイルが壊れています | 2 つの枠のどちらのチェックサムも合わない（手で書き換えた、ディスクの故障）。どこまで通番を出したか分からないので、状態ファイルを移し、世代を 1 つ上げて `serial-init` する |
+| （採番・HSS-LMS・XMSS などの）状態ファイルの 2 つの枠の片方が読めず、読める枠に予約の幅が書かれていない（以前の版で書いた枠か、作ってから一度も使っていない状態ファイル）ため、予約の幅を確かめられません | 片方の枠が読めなくなったうえ、残った枠が 2026年12月25日より前の版で書いたものか、作ってから一度も起動していない状態ファイルのもの。番号を二度使わないよう、起動しない。通番なら状態ファイルを移し、世代を 1 つ上げて `serial-init` する。HSS/LMS・XMSS なら、この鍵ではもう署名せず、新しい鍵と証明書に切り替える |
+| （HSS-LMS・XMSS などの）状態ファイルが壊れています | 鍵ファイルの状態ファイルの、2 つの枠のどちらのチェックサムも合わない（手で書き換えた、ディスクの故障）。どこまで番号を使ったか分からないので、この鍵ではもう署名しない。状態ファイルを作り直したり、バックアップから戻したりせず、新しい鍵と証明書に切り替える |
+| （HSS-LMS・XMSS などの）状態ファイルが、この鍵のものではありません | 設定の `lms_state`・`xmss_state` が別の鍵の状態ファイルを指している。鍵を作ったときの状態ファイルを指定する |
 | 署名者の証明書が見つかりません | トークンに証明書が入っていない。`-cert` で TSA の証明書を渡すか、要求に `-cert` を付けて発行し直す |
 | 要求を拒否しました | 設定にないポリシー、止めた方式やハッシュ。`pqctsa reply -in <応答> -text` で理由（Failure info）を見る |
 | 失効の確認に失敗しました | TSA の証明書が失効している。表示の日時と理由を確かめる |

@@ -4,8 +4,11 @@
 //! 揃えて、同じ鍵で署名し直す（署名としては正しいトークン）。弱いハッシュは拒否し、表 1 で認められるものは受け入れる。
 mod common;
 
-use common::{POLICIES, issue, resign, setup};
+use common::{POLICIES, edit_signer_info, issue, resign, resign_with, set_attr, setup};
+use der::{Any, Decode};
 use pqctsa::{
+    asn1::CmsAlgorithmProtection,
+    oid,
     signer::{Algorithm, DigestAlg},
     verify,
 };
@@ -65,4 +68,30 @@ fn issued_digest_meets_minimum() {
             alg.name()
         );
     }
+}
+
+/// SHA-2 の digestAlgorithm の parameters は、省略と NULL のどちらも受け入れる（RFC 5754 2 章）。
+/// CMSAlgorithmProtection にも同じ NULL を書いて署名し直したトークンで確かめる
+#[test]
+fn sha2_digest_with_null_parameters_is_accepted() {
+    let mut tsa = setup("null");
+    let (p, a, k, _) = POLICIES[1];
+    let alg = Algorithm::from_name(a).unwrap();
+    let resp = issue(&mut tsa, p);
+    let null = || Some(Any::from_der(&[0x05, 0x00]).unwrap());
+    let resigned = resign_with(&resp, k, alg, DigestAlg::Sha512, |attrs| {
+        let mut d = DigestAlg::Sha512.algorithm_identifier();
+        d.parameters = null();
+        set_attr(
+            &attrs,
+            oid::ATTR_CMS_ALGORITHM_PROTECTION,
+            &CmsAlgorithmProtection {
+                digest_algorithm: d,
+                signature_algorithm: Some(alg.algorithm_identifier()),
+                mac_algorithm: None,
+            },
+        )
+    });
+    let with_null = edit_signer_info(&resigned, |si| si.digest_alg.parameters = null());
+    verify::verify_response(&with_null, None).unwrap();
 }

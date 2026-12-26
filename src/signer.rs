@@ -55,6 +55,12 @@ pub enum Algorithm {
     SlhDsaShake256s,
     /// SLH-DSA-SHAKE-256f（FIPS 205）
     SlhDsaShake256f,
+    /// HSS/LMS（RFC 8554、CMS は RFC 9708）。木の高さと W は公開鍵の中にある（SHA-256 だけ。`lms` feature）
+    HssLms,
+    /// XMSS（RFC 8391・SP 800-208、X.509 は RFC 9802）。ハッシュと木の高さは公開鍵の中にある。発行は `xmss` feature
+    Xmss,
+    /// XMSS^MT（RFC 8391・SP 800-208、X.509 は RFC 9802）。発行は `xmss` feature
+    XmssMt,
     /// コンポジット ML-DSA（RFC 10073 / RFC 10082）。aws-lc-rs で扱える 15 種だけを使う
     /// （`from_name`・`from_oid` は扱えないものを返さない）。
     Composite(CompositeAlg),
@@ -89,6 +95,9 @@ impl Algorithm {
             SlhDsaShake192f => oid::SLH_DSA_SHAKE_192F,
             SlhDsaShake256s => oid::SLH_DSA_SHAKE_256S,
             SlhDsaShake256f => oid::SLH_DSA_SHAKE_256F,
+            HssLms => oid::HSS_LMS,
+            Xmss => oid::XMSS,
+            XmssMt => oid::XMSS_MT,
             Composite(c) => c.oid(),
         }
     }
@@ -124,7 +133,10 @@ impl Algorithm {
     }
 
     fn all() -> impl Iterator<Item = Algorithm> {
-        Self::ALL.into_iter().chain(Self::composites())
+        Self::ALL
+            .into_iter()
+            .chain([Algorithm::HssLms, Algorithm::Xmss, Algorithm::XmssMt])
+            .chain(Self::composites())
     }
 
     /// OID から求める。対応しない OID（扱えないコンポジットを含む）は None
@@ -143,6 +155,11 @@ impl Algorithm {
             Algorithm::Composite(c) => Some(c),
             _ => None,
         }
+    }
+
+    /// 検証だけに対応し、発行（署名）には使えないもの（`xmss` 機能なしでビルドしたときの XMSS・XMSS^MT）
+    pub fn verify_only(self) -> bool {
+        cfg!(not(feature = "xmss")) && matches!(self, Algorithm::Xmss | Algorithm::XmssMt)
     }
 
     /// 既定では使えず、設定の `enable_algorithms` に書いたときだけ使えるもの（P-256 などを含むコンポジット）。
@@ -170,6 +187,9 @@ impl Algorithm {
             SlhDsaShake192f => "SLH-DSA-SHAKE-192f",
             SlhDsaShake256s => "SLH-DSA-SHAKE-256s",
             SlhDsaShake256f => "SLH-DSA-SHAKE-256f",
+            HssLms => "HSS-LMS",
+            Xmss => "XMSS",
+            XmssMt => "XMSSMT",
             Composite(c) => c.name(),
         }
     }
@@ -188,6 +208,10 @@ impl Algorithm {
             SlhDsaShake192s | SlhDsaShake192f | SlhDsaShake256s | SlhDsaShake256f => {
                 DigestAlg::Shake256
             }
+            // RFC 9708 5 章：木のハッシュ（対応するのは SHA-256 だけ）
+            HssLms => DigestAlg::Sha256,
+            // CMS での使い方の規格がない。発行には使わないので、検証の下限（min_digest_len）と同じ SHA-256 にしておく
+            Xmss | XmssMt => DigestAlg::Sha256,
             Composite(c) => match c.pre_hash() {
                 PreHash::Sha256 => DigestAlg::Sha256,
                 PreHash::Sha512 => DigestAlg::Sha512,
@@ -206,6 +230,10 @@ impl Algorithm {
             MlDsa44 | SlhDsaSha2_128s | SlhDsaSha2_128f | SlhDsaShake128s | SlhDsaShake128f => 32,
             MlDsa65 | SlhDsaSha2_192s | SlhDsaSha2_192f | SlhDsaShake192s | SlhDsaShake192f => 48,
             MlDsa87 | SlhDsaSha2_256s | SlhDsaSha2_256f | SlhDsaShake256s | SlhDsaShake256f => 64,
+            // 木のハッシュ SHA-256（n = 32）
+            HssLms => 32,
+            // 規格がないので、SP 800-208 の組のいちばん弱い木のハッシュ（n = 24）にも足りる SHA-256 以上とする
+            Xmss | XmssMt => 32,
             Composite(_) => self.digest_algorithm().output_len(),
         }
     }
@@ -403,6 +431,14 @@ pub fn load_signer_with(
                     }
                     Ok(Box::new(key))
                 }
+                // 状態のある署名なので、状態ファイルを持つ lms::HssSigner で読み込む
+                HssLms => bail!(
+                    "HSS/LMS の鍵は状態ファイルと組で読み込みます（設定のポリシーに lms_state を書いてください）"
+                ),
+                // 状態のある署名なので、状態ファイルを持つ xmss::XmssSigner で読み込む
+                Xmss | XmssMt => bail!(
+                    "XMSS の鍵は状態ファイルと組で読み込みます（設定のポリシーに xmss_state を書いてください）"
+                ),
                 _ => load_slh_dsa(alg, pkcs8_der, slh_dsa_double_sign),
             }
         },
@@ -433,6 +469,9 @@ pub fn verify_signature(
             Composite(c) => CompositePublicKey::from_bytes(c, public_key)
                 .and_then(|pk| pk.verify(msg, sig, b""))
                 .map_err(|e| anyhow!("署名の検証に失敗しました: {e}")),
+            HssLms => verify_hss_lms(public_key, msg, sig),
+            Xmss => Ok(crate::xmss::verify(false, public_key, msg, sig)?),
+            XmssMt => Ok(crate::xmss::verify(true, public_key, msg, sig)?),
             _ => verify_slh_dsa(alg, public_key, msg, sig),
         }
     })
@@ -607,9 +646,21 @@ mod slh {
     }
 }
 
+#[cfg(feature = "lms")]
+fn verify_hss_lms(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<()> {
+    Ok(crate::lms::verify(pk, msg, sig)?)
+}
+
+#[cfg(not(feature = "lms"))]
+fn verify_hss_lms(_: &[u8], _: &[u8], _: &[u8]) -> Result<()> {
+    bail!("HSS-LMS を検証するには `lms` feature を有効にしてビルドしてください")
+}
+
 /// PKCS#8 の (アルゴリズム OID, privateKey の中身) を取り出す。
 #[allow(dead_code)]
-fn pkcs8_private_key(der_bytes: &[u8]) -> Result<(ObjectIdentifier, Zeroizing<Vec<u8>>)> {
+pub(crate) fn pkcs8_private_key(
+    der_bytes: &[u8],
+) -> Result<(ObjectIdentifier, Zeroizing<Vec<u8>>)> {
     use der::{Decode, Sequence, asn1::OctetString};
     #[derive(Sequence)]
     struct OneAsymmetricKey {

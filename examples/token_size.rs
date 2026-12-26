@@ -2,10 +2,14 @@
 //!
 //! 使い方（最適化したビルドで測る）：
 //!   cargo run --release --features slh-dsa --example token_size
+//!   cargo run --release --features slh-dsa,lms,xmss --example token_size   # HSS/LMS・XMSS も測る
 //!   cargo run --release --features slh-dsa --example token_size -- --rate 50 --bandwidth 10 --limits 16384,65536
 //!
 //! 試験用の設定（config/tsa.test.toml・tsa.test-composite.toml・tsa.test-slhdsa.toml と、
 //! testdata/pki/slhdsa の鍵で作る SLH-DSA の f 系）のポリシーごとに、1 件ずつ発行して次を出す。
+//! `slh-dsa,lms,xmss` の機能で動かすと、状態のある署名（HSS/LMS の `H10/W8` と `H10/W8,H10/W8`、
+//! `XMSS-SHA2_10_256`、`XMSSMT-SHA2_20/2_256`）も測る。鍵は一時フォルダに作り、TSA 証明書は
+//! SLH-DSA と同じく試験用の SLH-DSA のルート（testdata/pki/slhdsa/root.*）で発行する（証明書は TSA 証明書の 1 枚）。
 //!
 //! - 大きさ：応答（TimeStampResp）のバイト数。証明書を入れたとき（certReq=true）と入れないとき
 //! - 応答時間：発行の処理の中央値と、回線の速さ（`--bandwidth`、Mbps）で送るのにかかる時間
@@ -180,7 +184,6 @@ fn kib(n: usize) -> String {
     format!("{:.1}", n as f64 / 1024.0)
 }
 
-#[allow(clippy::cast_precision_loss)]
 fn main() {
     let o = parse_args();
     let mut sets = vec![
@@ -206,14 +209,119 @@ fn main() {
             rows.push(measure(&mut t, &p.oid, p.algorithm.name().to_string()));
         }
     }
+    hbs::measure_all(&mut rows);
 
+    print_tables(&o, &rows);
+}
+
+/// 状態のある署名（HSS/LMS・XMSS）。組ごとに鍵と TSA 証明書を一時フォルダに作って測る
+#[cfg(all(feature = "lms", feature = "xmss", feature = "slh-dsa"))]
+mod hbs {
+    use std::{fs, path::Path};
+
+    use der::Decode;
+    use pqctsa::{
+        certgen::issue_tsa_cert,
+        lms,
+        signer::{Algorithm, load_signer},
+        xmss,
+    };
+    use x509_cert::Certificate;
+
+    use super::{Row, measure, tsa};
+
+    const POLICY: &str = "0.1.2.11.1";
+    const SETS: [&str; 4] = [
+        "HSS:H10/W8",
+        "HSS:H10/W8,H10/W8",
+        "XMSS-SHA2_10_256",
+        "XMSSMT-SHA2_20/2_256",
+    ];
+
+    fn slash(p: &Path) -> String {
+        p.display().to_string().replace('\\', "/")
+    }
+
+    /// 鍵を作り、TSA 証明書を発行して、設定を書く。設定のパスを返す
+    fn setup(dir: &Path, name: &str) -> String {
+        let pki = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/pki/slhdsa");
+        let (key, state, cert) = (
+            dir.join("tsa.p8"),
+            dir.join("tsa.state"),
+            dir.join("tsa.der"),
+        );
+        let (alg, algorithm, state_key, public) = if let Some(levels) = name.strip_prefix("HSS:") {
+            let public =
+                lms::generate_key_file(&lms::parse_levels(levels).unwrap(), &key, &state).unwrap();
+            (Algorithm::HssLms, "HSS-LMS", "lms", public)
+        } else {
+            let p = xmss::XmssParam::from_name(name).unwrap();
+            let public = xmss::generate_key_file(p, &key, &state).unwrap();
+            if p.mt {
+                (Algorithm::XmssMt, "XMSSMT", "xmss", public)
+            } else {
+                (Algorithm::Xmss, "XMSS", "xmss", public)
+            }
+        };
+        let raw = fs::read(pki.join("root.key")).unwrap();
+        let p8 = pem_rfc7468::decode_vec(&raw).unwrap().1;
+        let ca_key = load_signer(Algorithm::SlhDsaSha2_256s, &p8).unwrap();
+        let root = Certificate::from_der(&fs::read(pki.join("root.der")).unwrap()).unwrap();
+        fs::write(
+            &cert,
+            issue_tsa_cert(&root, ca_key.as_ref(), alg, &public).unwrap(),
+        )
+        .unwrap();
+        // 採番の状態は super::tsa が一時フォルダに作り直す
+        let text = format!(
+            "[tsa]\ndefault_policy = \"{POLICY}\"\n[serial]\nstate_file = \"s\"\nregistry_file = \"r\"\n\
+             [[policy]]\noid = \"{POLICY}\"\nalgorithm = \"{algorithm}\"\nkey = \"{}\"\n{state_key}_state = \"{}\"\n\
+             cert = \"{}\"\nroot = \"{}\"\n",
+            slash(&key),
+            slash(&state),
+            slash(&cert),
+            slash(&pki.join("root.der"))
+        );
+        let path = dir.join("tsa.toml");
+        fs::write(&path, text).unwrap();
+        slash(&path)
+    }
+
+    pub(super) fn measure_all(rows: &mut Vec<Row>) {
+        for (i, name) in SETS.iter().enumerate() {
+            let dir =
+                std::env::temp_dir().join(format!("pqctsa-size-hbskey{i}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let config = setup(&dir, name);
+            let (mut t, _) = tsa(&config, &format!("hbs{i}"));
+            let label = match name.strip_prefix("HSS:") {
+                Some(levels) => format!("HSS-LMS {levels}"),
+                None => (*name).to_string(),
+            };
+            rows.push(measure(&mut t, POLICY, label));
+            drop(t);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+#[cfg(not(all(feature = "lms", feature = "xmss", feature = "slh-dsa")))]
+mod hbs {
+    pub(super) fn measure_all(_rows: &mut Vec<super::Row>) {
+        eprintln!("slh-dsa,lms,xmss の機能なしでビルドしたので、HSS/LMS・XMSS は飛ばします");
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn print_tables(o: &Opts, rows: &[Row]) {
     println!("## 大きさと保存容量");
     println!();
     println!(
         "| 署名方式 | 証明書あり（KiB） | 証明書なし（KiB） | 100 万件の保存（GB、証明書あり） |"
     );
     println!("| --- | ---: | ---: | ---: |");
-    for r in &rows {
+    for r in rows {
         println!(
             "| {} | {} | {} | {:.1} |",
             r.name,
@@ -233,7 +341,7 @@ fn main() {
         "| 署名方式 | 発行の処理（ms、中央値） | 転送（ms） | 合計（ms） | 要る帯域（Mbps） |"
     );
     println!("| --- | ---: | ---: | ---: | ---: |");
-    for r in &rows {
+    for r in rows {
         let bits = r.with_certs as f64 * 8.0;
         let issue = r.issue_median.as_secs_f64() * 1000.0;
         let transfer = bits / (o.bandwidth_mbps * 1e6) * 1000.0;
@@ -257,7 +365,7 @@ fn main() {
         .collect();
     println!("| 署名方式 | {} |", heads.join(" | "));
     println!("| --- |{}", " :---: |".repeat(o.limits.len()));
-    for r in &rows {
+    for r in rows {
         let marks: Vec<String> = o
             .limits
             .iter()

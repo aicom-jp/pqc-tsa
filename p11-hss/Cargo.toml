@@ -1,0 +1,17 @@
+[package]
+name = "p11-hss"
+version = "0.1.0"
+edition = "2024"
+# 確かめた Rust の版（これより古い版では、使っている機能がない）
+rust-version = "1.100"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "PKCS#11 の HSS の機構（CKM_HSS_KEY_PAIR_GEN・CKM_HSS）を呼ぶ。cryptoki がまだ持たないので、pqctsa の HSM 用に"
+
+[dependencies]
+# cryptoki が使う版と同じにする（二重に入れない）
+cryptoki-sys = "0.5"
+libloading = "0.8"
+
+[lints]
+workspace = true

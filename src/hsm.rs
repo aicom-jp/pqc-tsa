@@ -52,6 +52,11 @@ pub struct Hsm {
     session: Mutex<Session>,
     slot: cryptoki::slot::Slot,
     ctx: Pkcs11,
+    /// モジュールのパス（HSS の機構を p11-hss で呼ぶときに、同じモジュールを読み込む）
+    #[cfg_attr(not(any(feature = "lms", feature = "xmss")), allow(dead_code))]
+    module: std::path::PathBuf,
+    #[cfg(any(feature = "lms", feature = "xmss"))]
+    raw: std::sync::OnceLock<p11_hss::Module>,
 }
 
 impl std::fmt::Debug for Hsm {
@@ -108,6 +113,9 @@ impl Hsm {
                 session: Mutex::new(session),
                 slot,
                 ctx,
+                module: cfg.module.clone(),
+                #[cfg(any(feature = "lms", feature = "xmss"))]
+                raw: std::sync::OnceLock::new(),
             }))
         })
     }
@@ -271,6 +279,8 @@ struct KeyPair {
 fn pq_key_type(alg: Algorithm) -> KeyType {
     match alg {
         Algorithm::MlDsa44 | Algorithm::MlDsa65 | Algorithm::MlDsa87 => KeyType::ML_DSA,
+        Algorithm::HssLms => unreachable!("HSS/LMS は load_hss で扱う"),
+        Algorithm::Xmss | Algorithm::XmssMt => unreachable!("XMSS は xmss::load_xmss で扱う"),
         _ => KeyType::SLH_DSA,
     }
 }
@@ -293,6 +303,8 @@ fn pq_parameter_set(alg: Algorithm) -> ParameterSetType {
         SlhDsaShake192f => SlhDsaParameterSetType::SHAKE_192F.into(),
         SlhDsaShake256s => SlhDsaParameterSetType::SHAKE_256S.into(),
         SlhDsaShake256f => SlhDsaParameterSetType::SHAKE_256F.into(),
+        HssLms => unreachable!("HSS/LMS は load_hss で扱う"),
+        Xmss | XmssMt => unreachable!("XMSS は xmss::load_xmss で扱う"),
         Composite(_) => unreachable!("コンポジットは load_token_signer で分ける"),
     }
 }
@@ -488,6 +500,14 @@ pub fn load_signer(hsm: &Arc<Hsm>, alg: Algorithm, label: &str) -> crate::Result
         if alg.composite().is_some() {
             bail!("コンポジットは load_token_signer で読み込んでください");
         }
+        ensure!(
+            alg != Algorithm::HssLms,
+            "HSS/LMS は load_token_signer で読み込んでください（試しの署名をしない）"
+        );
+        ensure!(
+            !matches!(alg, Algorithm::Xmss | Algorithm::XmssMt),
+            "XMSS は load_token_signer で読み込んでください（試しの署名をしない。xmss 機能が要る）"
+        );
         let kp = hsm.key_pair(label, pq_key_type(alg))?;
         match hsm.attr(kp.public, AttributeType::ParameterSet)? {
             Attribute::ParameterSet(p) if *p == *pq_parameter_set(alg) => {}
@@ -720,6 +740,14 @@ pub fn generate_pq(hsm: &Arc<Hsm>, alg: Algorithm, label: &str) -> crate::Result
         if alg.composite().is_some() {
             bail!("コンポジットは generate_composite・generate_composite_native で作ってください");
         }
+        ensure!(
+            alg != Algorithm::HssLms,
+            "HSS/LMS の鍵は generate_hss で作ってください（層の型を指定する）"
+        );
+        ensure!(
+            !matches!(alg, Algorithm::Xmss | Algorithm::XmssMt),
+            "XMSS の鍵は generate_xmss で作ってください（組を指定する。xmss 機能が要る）"
+        );
         hsm.ensure_label_unused(label)?;
         let id = random_id()?;
         let (pub_t, priv_t) = templates(
@@ -951,6 +979,16 @@ pub fn load_token_signer(
 ) -> crate::Result<Box<dyn TokenSigner>> {
     crate::error::with(crate::ErrorKind::Hsm, || -> Result<Box<dyn TokenSigner>> {
         Ok(match (alg.composite(), mode) {
+            #[cfg(feature = "lms")]
+            (None, _) if alg == Algorithm::HssLms => Box::new(hss::load_hss(hsm, label)?),
+            #[cfg(not(feature = "lms"))]
+            (None, _) if alg == Algorithm::HssLms => {
+                bail!("HSS/LMS には lms 機能を付けてビルドしたときだけ対応します")
+            }
+            #[cfg(feature = "xmss")]
+            (None, _) if matches!(alg, Algorithm::Xmss | Algorithm::XmssMt) => {
+                Box::new(xmss::load_xmss(hsm, alg == Algorithm::XmssMt, label)?)
+            }
             (None, _) => Box::new(load_signer(hsm, alg, label)?),
             (Some(c), CompositeKeyMode::Pair) => Box::new(load_composite(hsm, c, label)?),
             (Some(c), CompositeKeyMode::Native) => Box::new(load_composite_native(hsm, c, label)?),
@@ -1030,4 +1068,468 @@ pub fn generate_composite_native(
         let signer = load_composite_native(hsm, alg, label)?;
         spki_der(alg.oid(), signer.public_key().as_bytes())
     })
+}
+
+// ---------------------------------------------------------------------------
+// HSS/LMS（CKK_HSS・CKM_HSS。PKCS#11 3.1 以降）
+// ---------------------------------------------------------------------------
+
+/// 状態のある署名（HSS・XMSS）の鍵を、cryptoki の知らない機構と属性で扱うための部品
+#[cfg(any(feature = "lms", feature = "xmss"))]
+mod raw {
+    use anyhow::{Result, anyhow, bail, ensure};
+    use cryptoki::{
+        object::{Attribute, AttributeType, ObjectClass, ObjectHandle},
+        session::Session,
+    };
+    use cryptoki_sys::{CK_ATTRIBUTE_TYPE, CK_KEY_TYPE, CK_ULONG, CKA_KEY_TYPE};
+
+    use super::Hsm;
+
+    pub(super) fn ulong_bytes(v: CK_ULONG) -> Vec<u8> {
+        v.to_ne_bytes().to_vec()
+    }
+
+    #[cfg(feature = "lms")]
+    pub(super) fn ulongs_bytes(v: impl IntoIterator<Item = u32>) -> Vec<u8> {
+        v.into_iter()
+            .flat_map(|x| ulong_bytes(CK_ULONG::from(x)))
+            .collect()
+    }
+
+    pub(super) fn read_ulongs(b: &[u8]) -> Result<Vec<CK_ULONG>> {
+        const W: usize = size_of::<CK_ULONG>();
+        ensure!(b.len().is_multiple_of(W), "CK_ULONG の配列の長さが不正です");
+        Ok(b.as_chunks::<W>()
+            .0
+            .iter()
+            .map(|c| CK_ULONG::from_ne_bytes(*c))
+            .collect())
+    }
+
+    /// 属性の番号のまま渡す（cryptoki の AttributeType にない番号でも、そのまま PKCS#11 に渡る）
+    pub(super) fn raw_attr(t: CK_ATTRIBUTE_TYPE, v: Vec<u8>) -> Attribute {
+        Attribute::VendorDefined((AttributeType::VendorDefined(t), v))
+    }
+
+    impl Hsm {
+        fn raw_module(&self) -> Result<&p11_hss::Module> {
+            if let Some(m) = self.raw.get() {
+                return Ok(m);
+            }
+            // cryptoki がすでに読み込んで初期化した、設定の PKCS#11 モジュールと同じもの
+            let m = p11_hss::Module::open(&self.module)
+                .map_err(|e| anyhow!("PKCS#11 モジュール（状態のある署名の機構）: {e}"))?;
+            Ok(self.raw.get_or_init(|| m))
+        }
+
+        pub(super) fn with_raw<T>(
+            &self,
+            what: &str,
+            f: impl FnOnce(&p11_hss::Module, &Session) -> Result<T, p11_hss::Error>,
+        ) -> Result<T> {
+            let m = self.raw_module()?;
+            Ok(self
+                .with(|s| f(m, s).map_err(|e| anyhow!("PKCS#11: {what}に失敗しました（{e}）")))?)
+        }
+
+        /// ラベルの、鍵の型が `key_type`（CKK_HSS・CKK_XMSS・CKK_XMSSMT）の秘密鍵と公開鍵の組を探す
+        pub(super) fn stateful_key_pair(
+            &self,
+            label: &str,
+            key_type: CK_KEY_TYPE,
+            name: &str,
+        ) -> Result<super::KeyPair> {
+            let find_one = |class: ObjectClass, what: &str| -> Result<ObjectHandle> {
+                let v = self.find(&[
+                    Attribute::Class(class),
+                    raw_attr(CKA_KEY_TYPE, ulong_bytes(key_type)),
+                    Attribute::Label(label.as_bytes().to_vec()),
+                ])?;
+                match v.as_slice() {
+                    [h] => Ok(*h),
+                    [] => bail!("ラベル {label} の {name} の{what}がありません"),
+                    _ => bail!("ラベル {label} の {name} の{what}が複数あります"),
+                }
+            };
+            let private = find_one(ObjectClass::PRIVATE_KEY, "秘密鍵")?;
+            let public = find_one(ObjectClass::PUBLIC_KEY, "公開鍵")?;
+            let id_priv = self.bytes_attr(private, AttributeType::Id)?;
+            let id_pub = self.bytes_attr(public, AttributeType::Id)?;
+            if id_priv.is_empty() || id_priv != id_pub {
+                bail!("ラベル {label} の秘密鍵と公開鍵の CKA_ID が一致しません");
+            }
+            self.check_private_key_protected(private)?;
+            Ok(super::KeyPair {
+                private,
+                public,
+                id: id_priv,
+            })
+        }
+
+        /// cryptoki の知らない番号の属性（CKA_HSS_*・CKA_PARAMETER_SET など）を読む
+        pub(super) fn raw_attr_value(
+            &self,
+            h: ObjectHandle,
+            t: CK_ATTRIBUTE_TYPE,
+        ) -> Result<Vec<u8>> {
+            self.with_raw("属性の取得", |m, s| {
+                m.attribute(s.handle(), h.handle(), t)
+            })
+        }
+    }
+}
+
+#[cfg(feature = "lms")]
+/// HSM の HSS/LMS の鍵。状態（次に使う葉）は HSM が持ち、署名のたびに HSM が進める。
+///
+/// cryptoki 0.12 は HSS の機構を持たないので、鍵の生成と署名は p11-hss で PKCS#11 を直接呼ぶ。
+/// 鍵の型（CKK_HSS）と HSS の属性は、cryptoki のベンダー定義の属性の形で渡す（番号はそのまま渡る）。
+/// 読み込むときに試しの署名はしない（署名のたびに状態が進むため）。代わりに公開鍵の形と層の型を確かめる。
+pub mod hss {
+    use std::sync::Arc;
+
+    use anyhow::{Context, Result, ensure};
+    use cryptoki::object::{AttributeType, ObjectHandle};
+    use cryptoki_sys::{
+        CK_ULONG, CKA_ALLOWED_MECHANISMS, CKA_CLASS, CKA_EXTRACTABLE, CKA_HSS_KEYS_REMAINING,
+        CKA_HSS_LEVELS, CKA_HSS_LMOTS_TYPES, CKA_HSS_LMS_TYPES, CKA_ID, CKA_KEY_TYPE, CKA_LABEL,
+        CKA_PRIVATE, CKA_SENSITIVE, CKA_SIGN, CKA_TOKEN, CKA_VERIFY, CKK_HSS, CKM_HSS,
+        CKO_PRIVATE_KEY, CKO_PUBLIC_KEY,
+    };
+
+    use super::{
+        Hsm, random_id,
+        raw::{read_ulongs, ulong_bytes, ulongs_bytes},
+    };
+    use crate::{
+        lms::{LmsParam, levels_name, parse_public_key, spki_der, verify},
+        signer::{Algorithm, TokenSigner},
+    };
+
+    impl Hsm {
+        /// ラベルの HSS の秘密鍵と公開鍵の組を探す（鍵の型は CKK_HSS）
+        fn hss_key_pair(&self, label: &str) -> Result<super::KeyPair> {
+            self.stateful_key_pair(label, CKK_HSS, "HSS")
+        }
+    }
+
+    /// HSM の HSS/LMS の鍵で署名する署名器。
+    pub struct HsmHssSigner {
+        hsm: Arc<Hsm>,
+        key: ObjectHandle,
+        public: Vec<u8>,
+        levels: Vec<LmsParam>,
+    }
+
+    impl HsmHssSigner {
+        /// 層の型（上の層から）
+        pub fn levels(&self) -> &[LmsParam] {
+            &self.levels
+        }
+
+        /// HSM が返す、まだ使える回数（CKA_HSS_KEYS_REMAINING）。HSM が返さないときは None。
+        // CK_ULONG は Windows では u32、Linux などでは u64。下の u64::from はどちらでも u64 にするための
+        // 変換で、Linux では同じ型の変換になる
+        #[allow(clippy::useless_conversion)]
+        pub fn remaining(&self) -> Option<u64> {
+            let v = self
+                .hsm
+                .raw_attr_value(self.key, CKA_HSS_KEYS_REMAINING)
+                .ok()?;
+            read_ulongs(&v).ok()?.first().map(|x| u64::from(*x))
+        }
+    }
+
+    impl TokenSigner for HsmHssSigner {
+        fn algorithm(&self) -> Algorithm {
+            Algorithm::HssLms
+        }
+        fn public_key(&self) -> Vec<u8> {
+            self.public.clone()
+        }
+        fn sign(&self, msg: &[u8]) -> crate::Result<Vec<u8>> {
+            crate::error::with(crate::ErrorKind::Sign, || {
+                let sig = self.hsm.with_raw("署名", |m, s| {
+                    m.sign_hss(s.handle(), self.key.handle(), msg)
+                })?;
+                // HSM の出力を HSM の外の実装で検証する
+                verify(&self.public, msg, &sig)
+                    .context("自己検証に失敗しました（署名を破棄します）")?;
+                Ok(sig)
+            })
+        }
+    }
+
+    /// ラベルの HSS/LMS の鍵を読み込む。公開鍵（CKA_VALUE）の形と、層の型の属性が公開鍵と合うことを確かめる。
+    /// 試しの署名はしない（署名のたびに HSM の状態が進むため）。
+    ///
+    /// # Errors
+    ///
+    /// - ラベルの鍵の組が 1 つに定まらない、CKA_ID が一致しない、または秘密鍵が保護されていないとき
+    /// - 公開鍵の値の形が不正、または層の属性が公開鍵と合わないとき
+    pub fn load_hss(hsm: &Arc<Hsm>, label: &str) -> crate::Result<HsmHssSigner> {
+        crate::error::with(crate::ErrorKind::Hsm, || {
+            let kp = hsm.hss_key_pair(label)?;
+            let public = hsm.bytes_attr(kp.public, AttributeType::Value)?;
+            let pk = parse_public_key(&public)
+                .with_context(|| format!("ラベル {label} の HSS の公開鍵の形が不正です"))?;
+            // 公開鍵からわかるのは、いちばん上の層の型と層の数。下の層の型は属性から読む
+            let lms = read_ulongs(&hsm.raw_attr_value(kp.public, CKA_HSS_LMS_TYPES)?)?;
+            let ots = read_ulongs(&hsm.raw_attr_value(kp.public, CKA_HSS_LMOTS_TYPES)?)?;
+            ensure!(
+                lms.len() == pk.levels as usize && ots.len() == pk.levels as usize,
+                "ラベル {label} の HSS の層の属性が公開鍵（{} 層）と合いません",
+                pk.levels
+            );
+            let levels = lms
+                .iter()
+                .zip(&ots)
+                // CK_ULONG は Windows では u32、ほかでは u64
+                .map(
+                    #[allow(clippy::useless_conversion)]
+                    |(l, o)| -> Result<LmsParam> {
+                        Ok(LmsParam::new(u32::try_from(*l)?, u32::try_from(*o)?)?)
+                    },
+                )
+                .collect::<Result<Vec<_>>>()?;
+            ensure!(
+                levels[0] == pk.top,
+                "ラベル {label} の HSS のいちばん上の層の型が公開鍵と合いません"
+            );
+            Ok(HsmHssSigner {
+                hsm: hsm.clone(),
+                key: kp.private,
+                public,
+                levels,
+            })
+        })
+    }
+
+    /// HSM の中で HSS/LMS の鍵を作り、公開鍵の SubjectPublicKeyInfo（DER）を返す。
+    /// `levels` は層の型（上の層から）。
+    ///
+    /// # Errors
+    ///
+    /// - 層の数が 1〜8 でないとき、ラベルを使った鍵がすでにあるとき
+    /// - 乱数を取得できない、または鍵の生成に失敗したとき（HSM が層の型に対応していないときを含む）
+    /// - 作った鍵を [`load_hss`] で読み込めないとき
+    pub fn generate_hss(
+        hsm: &Arc<Hsm>,
+        levels: &[LmsParam],
+        label: &str,
+    ) -> crate::Result<Vec<u8>> {
+        crate::error::with(crate::ErrorKind::Hsm, || {
+            ensure!(
+                (1..=crate::lms::MAX_LEVELS).contains(&levels.len()),
+                "HSS の層の数は 1〜{} です",
+                crate::lms::MAX_LEVELS
+            );
+            hsm.ensure_label_unused(label)?;
+            let id = random_id()?;
+            let t = |b: bool| vec![u8::from(b)];
+            let common = |class: CK_ULONG| {
+                vec![
+                    (CKA_CLASS, ulong_bytes(class)),
+                    (CKA_KEY_TYPE, ulong_bytes(CKK_HSS)),
+                    (CKA_TOKEN, t(true)),
+                    (CKA_LABEL, label.as_bytes().to_vec()),
+                    (CKA_ID, id.clone()),
+                ]
+            };
+            let mut pub_raw = common(CKO_PUBLIC_KEY);
+            pub_raw.extend([
+                (CKA_VERIFY, t(true)),
+                (
+                    CKA_HSS_LEVELS,
+                    ulong_bytes(CK_ULONG::try_from(levels.len())?),
+                ),
+                (
+                    CKA_HSS_LMS_TYPES,
+                    ulongs_bytes(levels.iter().map(|p| p.lms_type)),
+                ),
+                (
+                    CKA_HSS_LMOTS_TYPES,
+                    ulongs_bytes(levels.iter().map(|p| p.ots_type)),
+                ),
+            ]);
+            let mut priv_raw = common(CKO_PRIVATE_KEY);
+            priv_raw.extend([
+                (CKA_PRIVATE, t(true)),
+                (CKA_SENSITIVE, t(true)),
+                (CKA_EXTRACTABLE, t(false)),
+                (CKA_SIGN, t(true)),
+                // 鍵を別の機構で使わせない（設計 4 章）
+                (CKA_ALLOWED_MECHANISMS, ulong_bytes(CKM_HSS)),
+            ]);
+            hsm.with_raw("HSS の鍵の生成", |m, s| {
+                m.generate_hss(s.handle(), &pub_raw, &priv_raw)
+            })?;
+            let signer = load_hss(hsm, label)?;
+            ensure!(
+                signer.levels == levels,
+                "作った鍵の層の型（{}）が指定（{}）と違います",
+                levels_name(&signer.levels),
+                levels_name(levels)
+            );
+            Ok(spki_der(&signer.public)?)
+        })
+    }
+}
+
+/// HSM の XMSS・XMSS^MT の鍵。状態（次に使う番号）は HSM が持ち、署名のたびに HSM が進める。
+///
+/// - 機構は PKCS#11 3.1 の CKM_XMSS・CKM_XMSSMT（引数なし。データそのものに署名する）と、
+///   CKM_XMSS_KEY_PAIR_GEN・CKM_XMSSMT_KEY_PAIR_GEN（組は公開鍵のテンプレートの CKA_PARAMETER_SET に、
+///   RFC 8391・SP 800-208 の番号で書く）。cryptoki 0.12 はどれも持たないので、p11-hss で直接呼ぶ。
+/// - 公開鍵の CKA_VALUE は RFC 8391 の公開鍵のバイト列（番号 ‖ root ‖ SEED）とみなす。**実機の HSM では
+///   確かめていない**（試したのは自作の疑似 HSM の pqhsm だけ）。
+/// - PKCS#11 には XMSS の残りの回数の属性がない（HSS には CKA_HSS_KEYS_REMAINING がある）ので、
+///   残りの回数は表示しない。
+/// - 読み込むときに試しの署名はしない（署名のたびに状態が進むため）。代わりに公開鍵の形と、
+///   CKA_PARAMETER_SET が公開鍵の番号と合うことを確かめる。
+#[cfg(feature = "xmss")]
+pub mod xmss {
+    use std::sync::Arc;
+
+    use anyhow::{Context, ensure};
+    use cryptoki::object::{AttributeType, ObjectHandle};
+    use cryptoki_sys::{
+        CK_ULONG, CKA_ALLOWED_MECHANISMS, CKA_CLASS, CKA_EXTRACTABLE, CKA_ID, CKA_KEY_TYPE,
+        CKA_LABEL, CKA_PARAMETER_SET, CKA_PRIVATE, CKA_SENSITIVE, CKA_SIGN, CKA_TOKEN, CKA_VERIFY,
+        CKK_XMSS, CKK_XMSSMT, CKM_XMSS, CKM_XMSS_KEY_PAIR_GEN, CKM_XMSSMT, CKM_XMSSMT_KEY_PAIR_GEN,
+        CKO_PRIVATE_KEY, CKO_PUBLIC_KEY,
+    };
+
+    use super::{
+        Hsm, random_id,
+        raw::{read_ulongs, ulong_bytes},
+    };
+    use crate::{
+        signer::{Algorithm, TokenSigner},
+        xmss::{XmssParam, parse_public_key, spki_der, verify},
+    };
+
+    fn kinds(mt: bool) -> (CK_ULONG, CK_ULONG, CK_ULONG, &'static str) {
+        if mt {
+            (CKK_XMSSMT, CKM_XMSSMT, CKM_XMSSMT_KEY_PAIR_GEN, "XMSS^MT")
+        } else {
+            (CKK_XMSS, CKM_XMSS, CKM_XMSS_KEY_PAIR_GEN, "XMSS")
+        }
+    }
+
+    /// HSM の XMSS・XMSS^MT の鍵で署名する署名器。
+    pub struct HsmXmssSigner {
+        hsm: Arc<Hsm>,
+        key: ObjectHandle,
+        mechanism: CK_ULONG,
+        public: Vec<u8>,
+        param: XmssParam,
+    }
+
+    impl HsmXmssSigner {
+        /// パラメータの組
+        pub fn param(&self) -> XmssParam {
+            self.param
+        }
+    }
+
+    impl TokenSigner for HsmXmssSigner {
+        fn algorithm(&self) -> Algorithm {
+            self.param.algorithm()
+        }
+        fn public_key(&self) -> Vec<u8> {
+            self.public.clone()
+        }
+        fn sign(&self, msg: &[u8]) -> crate::Result<Vec<u8>> {
+            crate::error::with(crate::ErrorKind::Sign, || {
+                let sig = self.hsm.with_raw("署名", |m, s| {
+                    m.sign(s.handle(), self.mechanism, self.key.handle(), msg)
+                })?;
+                // HSM の出力を HSM の外の実装で検証する
+                verify(self.param.mt, &self.public, msg, &sig)
+                    .context("自己検証に失敗しました（署名を破棄します）")?;
+                Ok(sig)
+            })
+        }
+    }
+
+    /// ラベルの XMSS（`mt` なら XMSS^MT）の鍵を読み込む。
+    ///
+    /// # Errors
+    ///
+    /// - ラベルの鍵の組が 1 つに定まらない、CKA_ID が一致しない、または秘密鍵が保護されていないとき
+    /// - 公開鍵の値の形が不正、または CKA_PARAMETER_SET が公開鍵と合わないとき
+    pub fn load_xmss(hsm: &Arc<Hsm>, mt: bool, label: &str) -> crate::Result<HsmXmssSigner> {
+        crate::error::with(crate::ErrorKind::Hsm, || {
+            let (key_type, mechanism, _, name) = kinds(mt);
+            let kp = hsm.stateful_key_pair(label, key_type, name)?;
+            let public = hsm.bytes_attr(kp.public, AttributeType::Value)?;
+            let param = parse_public_key(mt, &public)
+                .with_context(|| format!("ラベル {label} の {name} の公開鍵の形が不正です"))?;
+            let set = read_ulongs(&hsm.raw_attr_value(kp.public, CKA_PARAMETER_SET)?)?;
+            ensure!(
+                set.as_slice() == [CK_ULONG::from(param.oid)],
+                "ラベル {label} の {name} の CKA_PARAMETER_SET が公開鍵（{}）と合いません",
+                param.name()
+            );
+            Ok(HsmXmssSigner {
+                hsm: hsm.clone(),
+                key: kp.private,
+                mechanism,
+                public,
+                param,
+            })
+        })
+    }
+
+    /// HSM の中で XMSS・XMSS^MT の鍵を作り、公開鍵の SubjectPublicKeyInfo（DER）を返す。
+    ///
+    /// # Errors
+    ///
+    /// - ラベルを使った鍵がすでにあるとき
+    /// - 鍵の生成に失敗したとき（HSM が組に対応していないときを含む）
+    /// - 作った鍵を [`load_xmss`] で読み込めない、または組が指定と違うとき
+    pub fn generate_xmss(hsm: &Arc<Hsm>, param: XmssParam, label: &str) -> crate::Result<Vec<u8>> {
+        crate::error::with(crate::ErrorKind::Hsm, || {
+            hsm.ensure_label_unused(label)?;
+            let (key_type, mechanism, keygen, name) = kinds(param.mt);
+            let id = random_id()?;
+            let t = |b: bool| vec![u8::from(b)];
+            let common = |class: CK_ULONG| {
+                vec![
+                    (CKA_CLASS, ulong_bytes(class)),
+                    (CKA_KEY_TYPE, ulong_bytes(key_type)),
+                    (CKA_TOKEN, t(true)),
+                    (CKA_LABEL, label.as_bytes().to_vec()),
+                    (CKA_ID, id.clone()),
+                ]
+            };
+            let mut pub_raw = common(CKO_PUBLIC_KEY);
+            pub_raw.extend([
+                (CKA_VERIFY, t(true)),
+                (CKA_PARAMETER_SET, ulong_bytes(CK_ULONG::from(param.oid))),
+            ]);
+            let mut priv_raw = common(CKO_PRIVATE_KEY);
+            priv_raw.extend([
+                (CKA_PRIVATE, t(true)),
+                (CKA_SENSITIVE, t(true)),
+                (CKA_EXTRACTABLE, t(false)),
+                (CKA_SIGN, t(true)),
+                // 鍵を別の機構で使わせない
+                (CKA_ALLOWED_MECHANISMS, ulong_bytes(mechanism)),
+            ]);
+            hsm.with_raw(&format!("{name} の鍵の生成"), |m, s| {
+                m.generate_key_pair(s.handle(), keygen, &pub_raw, &priv_raw)
+            })?;
+            let signer = load_xmss(hsm, param.mt, label)?;
+            ensure!(
+                signer.param == param,
+                "作った鍵の組（{}）が指定（{}）と違います",
+                signer.param.name(),
+                param.name()
+            );
+            Ok(spki_der(param.mt, &signer.public)?)
+        })
+    }
 }

@@ -74,12 +74,18 @@ struct Session {
 }
 
 struct State {
+    /// トークンの排他ロック（C_Finalize で State ごと捨てて外す）
+    _lock: std::fs::File,
     store: Store,
     token: Option<TokenFile>,
     sessions: HashMap<CK_SESSION_HANDLE, Session>,
     next_session: CK_SESSION_HANDLE,
     login: Option<CK_USER_TYPE>,
     token_key: Option<TokenKey>,
+    /// HSS の鍵の木（秘密鍵のハンドルごと。木を作るのに時間がかかるので覚えておく。ログアウトで消す）
+    hss: HashMap<u64, pqctsa::lms::HssTrees>,
+    /// XMSS の鍵の木（HSS と同じく、秘密鍵のハンドルごとに覚えておき、ログアウトで消す）
+    xmss: HashMap<u64, pqctsa::xmss::XmssTrees>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -125,6 +131,8 @@ impl State {
     fn logout(&mut self) {
         self.login = None;
         self.token_key = None;
+        self.hss.clear();
+        self.xmss.clear();
         for s in self.sessions.values_mut() {
             s.sign = None;
             s.find = None;
@@ -425,17 +433,24 @@ pub unsafe extern "C" fn C_Initialize(pInitArgs: *mut std::os::raw::c_void) -> C
             return Err(CKR_GENERAL_ERROR);
         };
         let store = Store::new(Path::new(&dir));
+        let lock = store.lock().map_err(|e| {
+            eprintln!("pqhsm: トークンをロックできません（ほかのプロセスが使っていないか確かめてください）: {e:?}");
+            CKR_DEVICE_ERROR
+        })?;
         let token = store.load().map_err(|e| {
             eprintln!("pqhsm: トークンを読めません: {e:?}");
             CKR_DEVICE_ERROR
         })?;
         *g = Some(State {
+            _lock: lock,
             store,
             token,
             sessions: HashMap::new(),
             next_session: 1,
             login: None,
             token_key: None,
+            hss: HashMap::new(),
+            xmss: HashMap::new(),
         });
         Ok(())
     })
@@ -478,7 +493,7 @@ pub unsafe extern "C" fn C_GetInfo(pInfo: *mut CK_INFO) -> CK_RV {
                 manufacturerID: pad("pqctsa"),
                 flags: 0,
                 libraryDescription: pad("pqhsm (test only)"),
-                libraryVersion: CK_VERSION { major: 0, minor: 1 },
+                libraryVersion: CK_VERSION { major: 0, minor: 2 },
             },
         )
     })
@@ -732,14 +747,19 @@ pub unsafe extern "C" fn C_GetMechanismInfo(
             CKM_EC_KEY_PAIR_GEN => (256, 521, CKF_GENERATE_KEY_PAIR | ec),
             CKM_EC_EDWARDS_KEY_PAIR_GEN => (255, 255, CKF_GENERATE_KEY_PAIR),
             CKM_RSA_PKCS_KEY_PAIR_GEN => (2048, 4096, CKF_GENERATE_KEY_PAIR),
-            comp_sig::CKM_COMP_SIG_KEY_PAIR_GEN => (0, 0, CKF_GENERATE_KEY_PAIR),
+            comp_sig::CKM_COMP_SIG_KEY_PAIR_GEN
+            | CKM_HSS_KEY_PAIR_GEN
+            | CKM_XMSS_KEY_PAIR_GEN
+            | CKM_XMSSMT_KEY_PAIR_GEN => (0, 0, CKF_GENERATE_KEY_PAIR),
             CKM_ECDSA_SHA256 | CKM_ECDSA_SHA384 | CKM_ECDSA_SHA512 => (256, 521, CKF_SIGN | ec),
             CKM_EDDSA => (255, 255, CKF_SIGN),
             CKM_SHA256_RSA_PKCS
             | CKM_SHA384_RSA_PKCS
             | CKM_SHA256_RSA_PKCS_PSS
             | CKM_SHA384_RSA_PKCS_PSS => (2048, 4096, CKF_SIGN),
-            CKM_ML_DSA | CKM_SLH_DSA | comp_sig::CKM_COMP_SIG => (0, 0, CKF_SIGN),
+            CKM_ML_DSA | CKM_SLH_DSA | comp_sig::CKM_COMP_SIG | CKM_HSS | CKM_XMSS | CKM_XMSSMT => {
+                (0, 0, CKF_SIGN)
+            }
             _ => return Err(CKR_MECHANISM_INVALID),
         };
         // SAFETY: out が pInfo の null を確かめる。書ける領域であることは PKCS#11 の呼び出し側の約束による
@@ -1279,6 +1299,9 @@ fn check_template(tpl: &Template, class: CK_OBJECT_CLASS, key_type: CK_KEY_TYPE)
                 }
             }
             CKA_LABEL | CKA_ID | CKA_PARAMETER_SET | CKA_EC_PARAMS | CKA_MODULUS_BITS => {}
+            // HSS の層の型（PKCS#11 3.1 の CKM_HSS_KEY_PAIR_GEN は公開鍵のテンプレートに書く）
+            CKA_HSS_LEVELS | CKA_HSS_LMS_TYPES | CKA_HSS_LMOTS_TYPES
+                if !private && key_type == CKK_HSS => {}
             CKA_PUBLIC_EXPONENT => {
                 let e: Vec<u8> = v.iter().skip_while(|b| **b == 0).copied().collect();
                 if e != [1, 0, 1] {
@@ -1291,7 +1314,11 @@ fn check_template(tpl: &Template, class: CK_OBJECT_CLASS, key_type: CK_KEY_TYPE)
             | CKA_LOCAL
             | CKA_KEY_GEN_MECHANISM
             | CKA_ALWAYS_SENSITIVE
-            | CKA_NEVER_EXTRACTABLE => return Err(CKR_ATTRIBUTE_READ_ONLY),
+            | CKA_NEVER_EXTRACTABLE
+            | CKA_HSS_KEYS_REMAINING
+            | CKA_HSS_LMS_TYPE
+            | CKA_HSS_LMOTS_TYPE
+            | keys::CKA_PQHSM_XMSS_NEXT => return Err(CKR_ATTRIBUTE_READ_ONLY),
             _ => return Err(CKR_ATTRIBUTE_TYPE_INVALID),
         }
     }
@@ -1345,6 +1372,29 @@ fn key_attrs(
     a
 }
 
+/// HSS の層の型をテンプレートから読む（CKA_HSS_LEVELS・CKA_HSS_LMS_TYPES・CKA_HSS_LMOTS_TYPES）
+fn hss_levels(pub_t: &Template) -> Rv<Vec<(CK_ULONG, CK_ULONG)>> {
+    let t = [pub_t];
+    let n = find_attr(&t, CKA_HSS_LEVELS)
+        .and_then(read_ulong)
+        .ok_or(CKR_TEMPLATE_INCOMPLETE)?;
+    let lms = find_attr(&t, CKA_HSS_LMS_TYPES)
+        .ok_or(CKR_TEMPLATE_INCOMPLETE)
+        .map(|v| ulongs(v).ok_or(CKR_ATTRIBUTE_VALUE_INVALID))??;
+    let ots = find_attr(&t, CKA_HSS_LMOTS_TYPES)
+        .ok_or(CKR_TEMPLATE_INCOMPLETE)
+        .map(|v| ulongs(v).ok_or(CKR_ATTRIBUTE_VALUE_INVALID))??;
+    if usize::try_from(n).ok() != Some(lms.len()) || lms.len() != ots.len() {
+        return Err(CKR_TEMPLATE_INCONSISTENT);
+    }
+    Ok(lms.into_iter().zip(ots).collect())
+}
+
+/// CKA_HSS_KEYS_REMAINING の値（CK_ULONG に収まらないときは最大値。PKCS#11 3.1 の約束）
+fn remaining_bytes(n: u64) -> Vec<u8> {
+    ulong_bytes(CK_ULONG::try_from(n).unwrap_or(CK_ULONG::MAX))
+}
+
 /// 鍵の組を作り、公開鍵と秘密鍵のオブジェクトとしてトークンに保存する。秘密の値は暗号化して置く（設計 4 章）。
 ///
 /// # Safety
@@ -1389,13 +1439,27 @@ pub unsafe extern "C" fn C_GenerateKeyPair(
         check_template(&pub_t, CKO_PUBLIC_KEY, key_type)?;
         check_template(&priv_t, CKO_PRIVATE_KEY, key_type)?;
         let both = [&pub_t, &priv_t];
-        let kind = keys::key_kind(
-            key_type,
-            find_attr(&both, CKA_PARAMETER_SET).and_then(read_ulong),
-            find_attr(&both, CKA_EC_PARAMS),
-            find_attr(&both, CKA_MODULUS_BITS).and_then(read_ulong),
-        )?;
-        let g = keys::generate(kind)?;
+        let mut xmss = false;
+        let (g, hss_capacity) = if key_type == CKK_HSS {
+            let (g, cap) = keys::generate_hss(&hss_levels(&pub_t)?)?;
+            (g, Some(cap))
+        } else if key_type == CKK_XMSS || key_type == CKK_XMSSMT {
+            // 組は公開鍵のテンプレートの CKA_PARAMETER_SET（ML-DSA と同じ置き場所）
+            let set = find_attr(&[&pub_t], CKA_PARAMETER_SET)
+                .and_then(read_ulong)
+                .ok_or(CKR_TEMPLATE_INCOMPLETE)?;
+            let (g, _) = keys::generate_xmss(key_type == CKK_XMSSMT, set)?;
+            xmss = true;
+            (g, None)
+        } else {
+            let kind = keys::key_kind(
+                key_type,
+                find_attr(&both, CKA_PARAMETER_SET).and_then(read_ulong),
+                find_attr(&both, CKA_EC_PARAMS),
+                find_attr(&both, CKA_MODULUS_BITS).and_then(read_ulong),
+            )?;
+            (keys::generate(kind)?, None)
+        };
 
         let tk = st.token_key.as_ref().ok_or(CKR_USER_NOT_LOGGED_IN)?;
         let t = st.token.as_mut().ok_or(CKR_TOKEN_NOT_RECOGNIZED)?;
@@ -1424,6 +1488,12 @@ pub unsafe extern "C" fn C_GenerateKeyPair(
             (CKA_NEVER_EXTRACTABLE, bool_bytes(true)),
             (CKA_ALWAYS_AUTHENTICATE, bool_bytes(false)),
         ]);
+        if let Some(cap) = hss_capacity {
+            priv_attrs.push((CKA_HSS_KEYS_REMAINING, remaining_bytes(cap)));
+        }
+        if xmss {
+            priv_attrs.push((keys::CKA_PQHSM_XMSS_NEXT, 0u64.to_le_bytes().to_vec()));
+        }
         let to_map = |v: Vec<(CK_ATTRIBUTE_TYPE, Vec<u8>)>| {
             v.into_iter()
                 .map(|(t, b)| (wide(t), hex::encode(b)))
@@ -1497,6 +1567,18 @@ unsafe fn parse_sign_mech(kind: KeyKind, m: &CK_MECHANISM) -> Rv<SignMech> {
                 return Err(CKR_MECHANISM_PARAM_INVALID);
             }
             Ok(SignMech::Ecdsa)
+        }
+        CKM_HSS => {
+            if m.ulParameterLen != 0 {
+                return Err(CKR_MECHANISM_PARAM_INVALID);
+            }
+            Ok(SignMech::Hss)
+        }
+        CKM_XMSS | CKM_XMSSMT => {
+            if m.ulParameterLen != 0 {
+                return Err(CKR_MECHANISM_PARAM_INVALID);
+            }
+            Ok(SignMech::Xmss)
         }
         CKM_EDDSA => {
             // SAFETY: CKM_EDDSA の引数が CK_EDDSA_PARAMS であることは PKCS#11 の約束による（長さは mech_param が確かめる）
@@ -1579,6 +1661,94 @@ pub unsafe extern "C" fn C_SignInit(
     })
 }
 
+/// HSS で署名する。使う番号は CKA_HSS_KEYS_REMAINING から決め、残りの回数を 1 減らしてトークンのファイルに
+/// 書いて（fsync）から署名する（署名に失敗しても番号は戻さない：同じ番号を二度使わないことを優先する）。
+// CK_ULONG は Windows では u32、Linux などでは u64。下の u64::from はどちらでも u64 にするための変換で、
+// Linux では同じ型の変換になる
+#[allow(clippy::useless_conversion)]
+fn hss_sign(st: &mut State, key: u64, data: &[u8]) -> Rv<Vec<u8>> {
+    let h = handle(key)?;
+    if !st.hss.contains_key(&key) {
+        let tk = st.token_key.as_ref().ok_or(CKR_USER_NOT_LOGGED_IN)?;
+        let o = st.object(h)?;
+        let sealed = o.secret.as_ref().ok_or(CKR_KEY_HANDLE_INVALID)?;
+        let secret: Zeroizing<Vec<u8>> =
+            store::open_secret(tk, key, sealed).map_err(|_| CKR_FUNCTION_FAILED)?;
+        let k =
+            pqctsa::lms::HssPrivateKey::from_pkcs8_der(&secret).map_err(|_| CKR_FUNCTION_FAILED)?;
+        st.hss.insert(key, pqctsa::lms::HssTrees::new(k));
+    }
+    let capacity = st.hss[&key].key().capacity();
+    let remaining = attr_ulong(st.object(h)?, CKA_HSS_KEYS_REMAINING).ok_or(CKR_GENERAL_ERROR)?;
+    let remaining = u64::from(remaining).min(capacity);
+    if remaining == 0 {
+        return Err(CKR_KEY_EXHAUSTED);
+    }
+    let index = capacity - remaining;
+    let o = st
+        .token_mut()?
+        .objects
+        .iter_mut()
+        .find(|o| o.handle == key)
+        .ok_or(CKR_KEY_HANDLE_INVALID)?;
+    o.attrs.insert(
+        wide(CKA_HSS_KEYS_REMAINING),
+        hex::encode(remaining_bytes(remaining - 1)),
+    );
+    st.save()?;
+    let trees = st.hss.get_mut(&key).ok_or(CKR_GENERAL_ERROR)?;
+    if let Ok(s) = trees.sign_at(index, data) {
+        return Ok(s);
+    }
+    // 覚えている木が番号より先に進んでいるとき（トークンは 1 つのプロセスだけが使うので、ふつうは起きない）：
+    // 木を作り直して一度だけやり直す。番号はすでに保存済みで、同じ番号を二度使うことにはならない
+    let k = pqctsa::lms::HssPrivateKey::from_pkcs8_der(
+        &trees
+            .key()
+            .to_pkcs8_der()
+            .map_err(|_| CKR_FUNCTION_FAILED)?,
+    )
+    .map_err(|_| CKR_FUNCTION_FAILED)?;
+    *trees = pqctsa::lms::HssTrees::new(k);
+    trees.sign_at(index, data).map_err(|_| CKR_FUNCTION_FAILED)
+}
+
+/// XMSS・XMSS^MT で署名する。使う番号は CKA_PQHSM_XMSS_NEXT から決め、1 進めてトークンのファイルに書いて
+/// （fsync）から署名する（HSS と同じく、署名に失敗しても番号は戻さない）。
+fn xmss_sign(st: &mut State, key: u64, data: &[u8]) -> Rv<Vec<u8>> {
+    let h = handle(key)?;
+    if !st.xmss.contains_key(&key) {
+        let tk = st.token_key.as_ref().ok_or(CKR_USER_NOT_LOGGED_IN)?;
+        let o = st.object(h)?;
+        let sealed = o.secret.as_ref().ok_or(CKR_KEY_HANDLE_INVALID)?;
+        let secret: Zeroizing<Vec<u8>> =
+            store::open_secret(tk, key, sealed).map_err(|_| CKR_FUNCTION_FAILED)?;
+        let k = pqctsa::xmss::XmssPrivateKey::from_pkcs8_der(&secret)
+            .map_err(|_| CKR_FUNCTION_FAILED)?;
+        st.xmss.insert(key, pqctsa::xmss::XmssTrees::new(k));
+    }
+    let capacity = st.xmss[&key].key().param().capacity_u64();
+    let next = attr(st.object(h)?, keys::CKA_PQHSM_XMSS_NEXT)
+        .and_then(|v| Some(u64::from_le_bytes(v.try_into().ok()?)))
+        .ok_or(CKR_GENERAL_ERROR)?;
+    if next >= capacity {
+        return Err(CKR_KEY_EXHAUSTED);
+    }
+    let o = st
+        .token_mut()?
+        .objects
+        .iter_mut()
+        .find(|o| o.handle == key)
+        .ok_or(CKR_KEY_HANDLE_INVALID)?;
+    o.attrs.insert(
+        wide(keys::CKA_PQHSM_XMSS_NEXT),
+        hex::encode((next + 1).to_le_bytes()),
+    );
+    st.save()?;
+    let trees = st.xmss.get_mut(&key).ok_or(CKR_GENERAL_ERROR)?;
+    trees.sign_at(next, data).map_err(|_| CKR_FUNCTION_FAILED)
+}
+
 /// 署名を作って返す。長さの問い合わせとバッファ不足のときは、作った署名をとっておき操作を続ける。
 ///
 /// # Safety
@@ -1602,6 +1772,8 @@ unsafe fn finish_sign(
         .ok_or(CKR_OPERATION_NOT_INITIALIZED)?;
     let sig = match &op.cached {
         Some((d, s)) if *d == data => s.clone(),
+        _ if op.kind == KeyKind::Hss => hss_sign(st, op.key, &data)?,
+        _ if matches!(op.kind, KeyKind::Xmss(_)) => xmss_sign(st, op.key, &data)?,
         _ => {
             let tk = st.token_key.as_ref().ok_or(CKR_USER_NOT_LOGGED_IN)?;
             let o = st.object(handle(op.key)?)?;

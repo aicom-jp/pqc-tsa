@@ -9,6 +9,9 @@
 //! - 1 つの状態ファイルを同時に使えるのは 1 つのプロセスだけ（`<状態ファイル>.lock` を排他ロックする）。
 //! - 状態ファイルをバックアップから戻してはならない（同じ世代のまま戻すと、使った番号を再び出しうるが、
 //!   それは検出できない）。失ったときは `serial-init` で世代を進める。
+//! - 状態ファイルは、停電に強い 2 つの枠の形（`src/slot_file.rs`）で持つ。予約を進めるときは古いほうの枠だけを
+//!   その場で書き換えて、ディスクまで書き切ってから通番を出す（名前の付け替えをしないので、Windows でも停電で
+//!   予約の上限が前の値に戻らない）。
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
@@ -18,8 +21,11 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-/// 状態ファイル（TOML）の中身。
+use crate::slot_file::SlotFile;
+
+/// 状態ファイルの中身（2 つの枠のそれぞれに書く）。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SerialState {
     /// 世代（通番の上位 16 ビット）
     pub generation: u16,
@@ -27,13 +33,17 @@ pub struct SerialState {
     pub node_id: u16,
     /// 予約済みの上限（この値未満のカウンタは使ったか予約済み）
     pub reserved_upto: u64,
+    /// この枠を書いたときの予約の幅（次にこの枠から予約を進めるときの幅以上）。片方の枠しか読めないときは、
+    /// この幅を飛ばして続ける（[`crate::slot_file::resume`]）。以前の形の枠にはなく、0 として読む
+    #[serde(default)]
+    pub step: u64,
 }
 
 /// 通番を払い出す。状態ファイルの排他ロックを持ち、予約ブロックの中から順に出す。
 pub struct SerialAllocator {
     /// 排他ロック（このプロセスが使っている間、持ち続ける）
     _lock: File,
-    state_file: PathBuf,
+    file: SlotFile,
     state: SerialState,
     next: u64,
     reserve: u64,
@@ -57,15 +67,34 @@ impl SerialAllocator {
                     "採番の予約数（reserve）は 1 以上にしてください",
                 ));
             }
-            let lock = lock(state_file)?;
-            let text = fs::read_to_string(state_file).with_context(|| {
-            format!(
-                "採番の状態ファイルがありません: {}。`pqctsa serial-init` で世代を進めて初期化してください",
-                state_file.display()
-            )
-        })?;
-            let state: SerialState =
-                toml::from_str(&text).context("採番の状態ファイルが壊れています")?;
+            let lock = lock(state_file, SERIAL_BUSY)?;
+            let f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(state_file)
+                .with_context(|| {
+                    format!(
+                        "採番の状態ファイルがありません: {}。`pqctsa serial-init` で世代を進めて初期化してください",
+                        state_file.display()
+                    )
+                })?;
+            let (file, state, older) = SlotFile::open(
+                f,
+                state_file,
+                "採番の状態ファイル",
+                |s: &SerialState| (s.reserved_upto, s.step),
+            )?;
+            let only_one = older.is_empty();
+            // 2 つの枠は、予約の上限のほかは同じはず（違えば別の状態ファイルを継ぎ合わせたもの）
+            if older
+                .iter()
+                .any(|o| (o.node_id, o.generation) != (state.node_id, state.generation))
+            {
+                bail!(
+                    "採番の状態ファイルが壊れています（2 つの枠のノード番号・世代が違います）: {}",
+                    state_file.display()
+                );
+            }
             // 起動時の確認：この組が登録されていること（別の場所で作られた状態ファイルの流用を防ぐ）
             let reg = read_registry(registry_file)?;
             if !reg.contains(&(state.node_id, state.generation)) {
@@ -88,10 +117,31 @@ impl SerialAllocator {
                     state.node_id
                 );
             }
+            let mut file = file;
+            let mut state = state;
+            // 片方の枠しか読めない（新しい枠の予約を使ったかもしれない）ときは 1 回分を飛ばす。
+            // 幅を広げたときは、予約を進める前に新しい幅を書く
+            if let Some((upto, step)) = crate::slot_file::resume(
+                state_file,
+                "採番の状態ファイル",
+                state.reserved_upto,
+                state.step,
+                only_one,
+                reserve,
+            )? {
+                let new_state = SerialState {
+                    reserved_upto: upto,
+                    step,
+                    ..state
+                };
+                file.write(HEADER, &new_state)
+                    .context("採番の状態ファイルに書けません")?;
+                state = new_state;
+            }
             let next = state.reserved_upto;
             Ok(Self {
                 _lock: lock,
-                state_file: state_file.to_path_buf(),
+                file,
                 state,
                 next,
                 reserve,
@@ -121,7 +171,7 @@ impl SerialAllocator {
                         .with_context(|| format!("フォルダを作れません: {}", dir.display()))?;
                 }
             }
-            let _lock = lock(state_file)?;
+            let _lock = lock(state_file, SERIAL_BUSY)?;
             if state_file.exists() {
                 bail!(
                     "採番の状態ファイルがすでにあります: {}。作り直す場合は、ファイルを退避してから新しい世代で初期化してください",
@@ -153,12 +203,22 @@ impl SerialAllocator {
                 })?;
             writeln!(f, "{node_id} {generation}")?;
             f.sync_all()?;
-            write_state(
+            let sf = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(state_file)
+                .with_context(|| {
+                    format!("採番の状態ファイルを作れません: {}", state_file.display())
+                })?;
+            SlotFile::create(
+                sf,
                 state_file,
+                HEADER,
                 &SerialState {
                     generation,
                     node_id,
                     reserved_upto: 0,
+                    step: 0,
                 },
             )
         })
@@ -180,9 +240,12 @@ impl SerialAllocator {
                     .context("カウンタを使い切りました")?;
                 let new_state = SerialState {
                     reserved_upto: upto,
+                    step: self.reserve,
                     ..self.state
                 };
-                write_state(&self.state_file, &new_state)?;
+                self.file
+                    .write(HEADER, &new_state)
+                    .context("採番の状態ファイルに書けません（通番を出しません）")?;
                 self.state = new_state;
             }
             let c = self.next;
@@ -209,8 +272,15 @@ pub fn to_be_bytes_trimmed(v: u128) -> Vec<u8> {
     b[i..].to_vec()
 }
 
-/// `<状態ファイル>.lock` を排他ロックする（ほかのプロセスが使っていれば失敗する）
-fn lock(state_file: &Path) -> Result<File> {
+/// 状態ファイルの枠の先頭の説明の行
+const HEADER: &str = "pqctsa の採番の状態ファイル（手で書き換えない。バックアップから戻さない）";
+
+/// 採番の状態ファイルをほかのプロセスが使っているときの文
+const SERIAL_BUSY: &str = "採番の状態ファイルをほかのプロセスが使っています（同じ状態ファイルで同時に発行すると通番が重なります）";
+
+/// `<状態ファイル>.lock` を排他ロックする（ほかのプロセスが使っていれば、`busy` の文に状態ファイルの名前を付けて失敗する）。
+/// 状態のある署名の状態ファイル（`crate::hbs_state`）でも使う
+pub(crate) fn lock(state_file: &Path, busy: &str) -> Result<File> {
     let mut name = state_file.as_os_str().to_owned();
     name.push(".lock");
     let path = PathBuf::from(name);
@@ -222,10 +292,7 @@ fn lock(state_file: &Path) -> Result<File> {
         .with_context(|| format!("ロックファイルを開けません: {}", path.display()))?;
     match f.try_lock() {
         Ok(()) => Ok(f),
-        Err(fs::TryLockError::WouldBlock) => bail!(
-            "採番の状態ファイルをほかのプロセスが使っています: {}（同じ状態ファイルで同時に発行すると通番が重なります）",
-            state_file.display()
-        ),
+        Err(fs::TryLockError::WouldBlock) => bail!("{busy}: {}", state_file.display()),
         Err(fs::TryLockError::Error(e)) => {
             Err(e).with_context(|| format!("ロックできません: {}", path.display()))
         }
@@ -249,25 +316,6 @@ fn read_registry(path: &Path) -> Result<Vec<(u16, u16)>> {
             }
         })
         .collect()
-}
-
-/// 一時ファイルに書いて fsync してから置き換える。
-fn write_state(path: &Path, st: &SerialState) -> Result<()> {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    {
-        let mut f = File::create(&tmp)
-            .with_context(|| format!("状態ファイルを書けません: {}", tmp.display()))?;
-        f.write_all(toml::to_string(st)?.as_bytes())?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, path)?;
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        File::open(dir)?.sync_all()?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -367,6 +415,158 @@ mod tests {
         let (s, r) = (d.join("a/b/state"), d.join("c/reg"));
         SerialAllocator::init(&s, &r, 1, 1).unwrap();
         SerialAllocator::open(&s, &r, 5).unwrap();
+    }
+
+    /// 予約を進めるときは古いほうの枠だけを書く。新しいほうの枠が読めなくなったら（書いている途中で壊れた、
+    /// または通番を出したあとで壊れた）、もう片方の値に 1 回分の幅を足して続ける。両方が壊れていれば起動しない
+    #[test]
+    fn lost_newest_slot_skips_one_reservation() {
+        use crate::slot_file::{SLOT, read_slot, tear_slot};
+        let d = tmpdir("torn");
+        let (s, r) = (d.join("state"), d.join("reg"));
+        SerialAllocator::init(&s, &r, 1, 1).unwrap();
+        assert_eq!(fs::metadata(&s).unwrap().len(), 2 * SLOT as u64);
+        let mut a = SerialAllocator::open(&s, &r, 5).unwrap();
+        let mut used = Vec::new();
+        for _ in 0..6 {
+            used.push(a.allocate().unwrap()); // 0〜5 を出す。片方の枠に 5、もう片方に 10
+        }
+        drop(a);
+        let upto = |i| read_slot::<SerialState>(&s, i).map(|x| x.reserved_upto);
+        let mut both = [upto(0).unwrap(), upto(1).unwrap()];
+        both.sort_unstable();
+        assert_eq!(both, [5, 10]);
+        let new = usize::from(upto(1) == Some(10));
+        tear_slot(&s, new, "reserved_upto");
+        let mut a = SerialAllocator::open(&s, &r, 5).unwrap();
+        assert_eq!(
+            a.state().reserved_upto,
+            10,
+            "残った枠の値（5）に 1 回分（5）を足す"
+        );
+        // 出した通番（0〜5）とは重ならない
+        for _ in 0..12 {
+            let n = a.allocate().unwrap();
+            assert!(!used.contains(&n), "{n:#x} を二度出した");
+            used.push(n);
+        }
+        drop(a);
+        // 両方を壊すと起動しない
+        tear_slot(&s, 0, "reserved_upto");
+        tear_slot(&s, 1, "reserved_upto");
+        let e = SerialAllocator::open(&s, &r, 5).err().unwrap();
+        assert_eq!(e.kind(), crate::ErrorKind::Serial, "{e:#}");
+        assert!(format!("{e:#}").contains("壊れています"), "{e:#}");
+    }
+
+    /// 予約数の設定を大きくしたあとで新しいほうの枠が読めなくなっても、出した通番と重ならない
+    /// （予約を進める前に新しい幅を書いておくので、残った枠の幅で飛ばせる）
+    #[test]
+    fn widened_reserve_still_skips_enough() {
+        use crate::slot_file::{read_slot, tear_slot};
+        let d = tmpdir("widen");
+        let (s, r) = (d.join("state"), d.join("reg"));
+        SerialAllocator::init(&s, &r, 1, 1).unwrap();
+        let mut used = Vec::new();
+        let mut a = SerialAllocator::open(&s, &r, 5).unwrap();
+        for _ in 0..3 {
+            used.push(a.allocate().unwrap());
+        }
+        drop(a);
+        let mut a = SerialAllocator::open(&s, &r, 50).unwrap();
+        for _ in 0..30 {
+            used.push(a.allocate().unwrap());
+        }
+        drop(a);
+        let upto = |i| read_slot::<SerialState>(&s, i).map(|x| x.reserved_upto);
+        let new = usize::from(upto(1) > upto(0));
+        tear_slot(&s, new, "reserved_upto");
+        let mut a = SerialAllocator::open(&s, &r, 5).unwrap();
+        for _ in 0..20 {
+            let n = a.allocate().unwrap();
+            assert!(!used.contains(&n), "{n:#x} を二度出した");
+            used.push(n);
+        }
+    }
+
+    /// 予約の幅を書いていない以前の形の枠は、両方読めれば幅を書き足して使う。片方しか読めなければ、
+    /// 読めない枠でどこまで予約を進めたか分からないので使わない（予約数の設定を小さくしていると、
+    /// 今の予約数を足しても使った通番に戻ることがある）
+    #[test]
+    fn legacy_slot_without_step() {
+        use crate::slot_file::{SLOT, encode, read_slot};
+        let d = tmpdir("legacy");
+        let (s, r) = (d.join("state"), d.join("reg"));
+        SerialAllocator::init(&s, &r, 1, 1).unwrap();
+        // 作ってから一度も開いていない状態ファイルも、枠の幅は 0。片方が読めなければ同じく使わない
+        let mut fresh = fs::read(&s).unwrap();
+        fresh[..16].fill(0xff);
+        fs::write(&s, &fresh).unwrap();
+        let e = SerialAllocator::open(&s, &r, 5).err().unwrap();
+        assert!(
+            format!("{e:#}").contains("予約の幅を確かめられません"),
+            "{e:#}"
+        );
+        let slot = |reserved_upto| {
+            encode(
+                HEADER,
+                &SerialState {
+                    generation: 1,
+                    node_id: 1,
+                    reserved_upto,
+                    step: 0,
+                },
+            )
+            .unwrap()
+        };
+        // 両方読める：以前の予約数 50 で 55 まで進めた状態から、予約数 5 で続けても 55 から
+        fs::write(&s, [slot(5), slot(55)].concat()).unwrap();
+        let a = SerialAllocator::open(&s, &r, 5).unwrap();
+        assert_eq!(a.state().reserved_upto, 55);
+        drop(a);
+        let steps: Vec<u64> = (0..2)
+            .map(|i| read_slot::<SerialState>(&s, i).unwrap().step)
+            .collect();
+        assert!(steps.contains(&5), "幅を書き足す: {steps:?}");
+        // 片方（55）が読めない：5 に今の予約数を足した 10 は、使ったかもしれない 5〜54 に入るので使わない
+        let mut torn = [slot(5), slot(55)].concat();
+        torn[SLOT..SLOT + 16].fill(0xff);
+        fs::write(&s, torn).unwrap();
+        let e = SerialAllocator::open(&s, &r, 5).err().unwrap();
+        assert_eq!(e.kind(), crate::ErrorKind::Serial, "{e:#}");
+        assert!(
+            format!("{e:#}").contains("予約の幅を確かめられません"),
+            "{e:#}"
+        );
+    }
+
+    /// 以前の形（TOML だけのファイル）や、2 つの枠のノード番号・世代が違うファイルは使わない
+    #[test]
+    fn refuses_old_format_and_mixed_slots() {
+        use crate::slot_file::{SLOT, encode};
+        let d = tmpdir("format");
+        let (s, r) = (d.join("state"), d.join("reg"));
+        SerialAllocator::init(&s, &r, 1, 1).unwrap();
+        fs::write(&s, "generation = 1\nnode_id = 1\nreserved_upto = 0\n").unwrap();
+        let e = SerialAllocator::open(&s, &r, 5).err().unwrap();
+        assert!(format!("{e:#}").contains("形が違います"), "{e:#}");
+        let slot = |generation, reserved_upto| {
+            encode(
+                HEADER,
+                &SerialState {
+                    generation,
+                    node_id: 1,
+                    reserved_upto,
+                    step: 0,
+                },
+            )
+            .unwrap()
+        };
+        let mixed = [slot(1, 5), slot(2, 0)].concat();
+        assert_eq!(mixed.len(), 2 * SLOT);
+        fs::write(&s, mixed).unwrap();
+        let e = SerialAllocator::open(&s, &r, 5).err().unwrap();
+        assert!(format!("{e:#}").contains("世代が違います"), "{e:#}");
     }
 
     #[test]

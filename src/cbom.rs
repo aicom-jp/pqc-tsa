@@ -31,6 +31,10 @@ fn sig_level(a: Algorithm) -> u8 {
         SlhDsaSha2_128s | SlhDsaSha2_128f | SlhDsaShake128s | SlhDsaShake128f => 1,
         SlhDsaSha2_192s | SlhDsaSha2_192f | SlhDsaShake192s | SlhDsaShake192f => 3,
         SlhDsaSha2_256s | SlhDsaSha2_256f | SlhDsaShake256s | SlhDsaShake256f => 5,
+        // SHA-256（n = 32）の木。原像への強さは AES-256 の鍵の探索と同じ（区分 5）
+        HssLms => 5,
+        // 発行には使わない（設定で拒否する）。SP 800-208 の n = 32 の組と同じ扱い
+        Xmss | XmssMt => 5,
         Composite(c) => match c.mldsa() {
             MlDsaLevel::L44 => 2,
             MlDsaLevel::L65 => 3,

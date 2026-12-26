@@ -57,6 +57,12 @@ pub const SLH_DSA_SHAKE_192F: Oid = Oid::new_unwrap("2.16.840.1.101.3.4.3.29");
 pub const SLH_DSA_SHAKE_256S: Oid = Oid::new_unwrap("2.16.840.1.101.3.4.3.30");
 /// id-slh-dsa-shake-256f（FIPS 205）
 pub const SLH_DSA_SHAKE_256F: Oid = Oid::new_unwrap("2.16.840.1.101.3.4.3.31");
+/// id-alg-hss-lms-hashsig（RFC 9708。HSS/LMS の署名と公開鍵）
+pub const HSS_LMS: Oid = Oid::new_unwrap("1.2.840.113549.1.9.16.3.17");
+/// id-alg-xmss-hashsig（RFC 9802。XMSS の署名と公開鍵）
+pub const XMSS: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.6.34");
+/// id-alg-xmssmt-hashsig（RFC 9802。XMSS^MT の署名と公開鍵）
+pub const XMSS_MT: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.6.35");
 
 // CMS
 /// id-data（RFC 5652）

@@ -338,7 +338,7 @@ fn unusable_crls() {
     t.signature.oid = rsa;
     cases.push((
         sign(&i, t),
-        format!("の CRL の署名方式（{rsa}）で検証できません"),
+        format!("の CRL の署名方式（{rsa}）は、pqctsa が扱う PQC（またはコンポジット）の署名方式ではないので受け入れません"),
     ));
 
     // 発行者の鍵（ML-DSA-87）と違う署名方式

@@ -1,7 +1,7 @@
 # HSM（PKCS#11）の設計
 
 HSM での鍵の保管と、署名のトレイト化（鍵ファイルと HSM の鍵を同じ形で扱う）の設計。
-本物の HSM はまだないため、PKCS#11 3.2 のソフトウェアトークンを「疑似 HSM」として使う。HSM は製品を切り替えることを前提にする。
+本物の HSM では確かめていないため、PKCS#11 3.2 のソフトウェアトークンを「疑似 HSM」として使う。HSM は製品を切り替えることを前提にする。
 
 ## 1. 方針
 
@@ -10,6 +10,7 @@ HSM での鍵の保管と、署名のトレイト化（鍵ファイルと HSM �
   1. **Kryoptic**（優先）：Rust で書かれた PKCS#11 3.2 のソフトウェアトークン（Apache-2.0）。暗号は OpenSSL 3.5 以降。Linux のみ。開発では WSL2 の Ubuntu 26.04（OpenSSL 3.5.5）で動かす。
   2. **自作の疑似 HSM（pqhsm）**：PKCS#11 のモジュールとして作る別のクレート。TSA が使う関数と機構だけを持つ。Windows でも動き、PKCS#11 v3.3 草案のコンポジット（`CKM_COMP_SIG`）を試す場にする（4 章）。
 - TSA 側の PKCS#11 の呼び出しには `cryptoki` クレート（0.12）を使う。`unsafe` は cryptoki の中に閉じ込め、pqctsa は `forbid(unsafe_code)` のままにする。
+  - cryptoki 0.12 にない HSS・XMSS の機構（`CKM_HSS`・`CKM_XMSS` など）だけは、小さなクレート `p11-hss/` で PKCS#11 を直接呼ぶ（`unsafe` はそこに閉じ込める）。
 - 鍵ファイル（PKCS#8）で署名するソフトウェアの鍵も残す（試験と、HSM なしでの開発用）。
 
 ## 2. 使う機構（PKCS#11 3.2）
@@ -22,6 +23,8 @@ HSM での鍵の保管と、署名のトレイト化（鍵ファイルと HSM �
 | コンポジットの ECDSA 部 | `CKK_EC`（`CKA_EC_PARAMS`＝曲線の OID） | `CKM_EC_KEY_PAIR_GEN` | `CKM_ECDSA_SHA256/384/512`（M′ を渡し、トークンがハッシュする。出力の r‖s を Ecdsa-Sig-Value の DER に直す） |
 | コンポジットの RSA 部 | `CKK_RSA`（法の長さ、公開指数 65537） | `CKM_RSA_PKCS_KEY_PAIR_GEN` | PSS：`CKM_SHA256_RSA_PKCS_PSS` / `CKM_SHA384_RSA_PKCS_PSS`（MGF1 は同じハッシュ、salt はハッシュ長）。v1.5：`CKM_SHA256_RSA_PKCS` / `CKM_SHA384_RSA_PKCS` |
 | コンポジットの Ed25519 部 | `CKK_EC_EDWARDS`（`CKA_EC_PARAMS`＝id-Ed25519） | `CKM_EC_EDWARDS_KEY_PAIR_GEN` | `CKM_EDDSA`（pure） |
+| HSS/LMS（`lms` 機能） | `CKK_HSS` | `CKM_HSS_KEY_PAIR_GEN`（`CKA_HSS_LEVELS`・`CKA_HSS_LMS_TYPES`・`CKA_HSS_LMOTS_TYPES`） | `CKM_HSS`（引数なし）。状態は HSM が持つ。詳しくは `docs/lms-design.md` 4 章 |
+| XMSS・XMSS^MT（`xmss` 機能） | `CKK_XMSS`・`CKK_XMSSMT`（`CKA_PARAMETER_SET`＝RFC 8391 の番号） | `CKM_XMSS_KEY_PAIR_GEN`・`CKM_XMSSMT_KEY_PAIR_GEN` | `CKM_XMSS`・`CKM_XMSSMT`（引数なし）。状態は HSM が持つ。残りの回数の属性はない。本物の HSM では確かめていない。詳しくは `docs/xmss-design.md` 4.3 節 |
 
 - 公開鍵は次の属性から RFC の形に組み立てる。ML-DSA・SLH-DSA は `CKA_VALUE`、EC と Ed25519 は `CKA_EC_POINT`（生の点、または DER の OCTET STRING で包まれた点のどちらも受け付ける）、RSA は `CKA_MODULUS` と `CKA_PUBLIC_EXPONENT` から RSAPublicKey を組む。
 - 署名したら、HSM の外（aws-lc-rs、RustCrypto）で公開鍵を使って検証し直す。HSM の出力を別の実装で確かめることになる。

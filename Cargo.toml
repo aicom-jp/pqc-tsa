@@ -1,6 +1,6 @@
 [package]
 name = "pqctsa"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 # 確かめた Rust の版（これより古い版では、使っている機能がない）
 rust-version = "1.100"
@@ -21,8 +21,13 @@ der = { version = "0.8", features = ["derive", "oid", "alloc", "std"] }
 hex = "0.4"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio", "service", "server", "http1"] }
+# HSS/LMS の 1 層の部分（`lms` feature）。1.0 前の候補版なので版を固定する
+lms-signature = { version = "=0.1.0-rc.2", optional = true }
+rand_core = { version = "0.10", optional = true }
+signature = { version = "3", optional = true }
 # コンポジットの ML-DSA の成分（AWS-LC、ctx つき）
 mldsa-lc = { path = "mldsa-lc" }
+p11-hss = { path = "p11-hss", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 shake = { version = "0.1", default-features = false }
@@ -36,7 +41,7 @@ x509-cert = { version = "0.3", features = ["pem"] }
 zeroize = "1"
 
 [workspace]
-members = [".", "pqhsm", "mldsa-lc"]
+members = [".", "pqhsm", "mldsa-lc", "p11-hss"]
 # fuzz/ は nightly で動かす別のワークスペース
 exclude = ["fuzz"]
 
@@ -73,6 +78,10 @@ workspace = true
 
 [features]
 slh-dsa = ["dep:slh-dsa"]
+# HSS/LMS（RFC 8554、RFC 9708）の検証と、鍵ファイル・HSM での署名
+lms = ["dep:lms-signature", "dep:rand_core", "dep:signature", "dep:p11-hss"]
+# XMSS・XMSS^MT（RFC 8391・SP 800-208）の発行（鍵ファイル・HSM）。検証はこの機能なしでも使える
+xmss = ["dep:p11-hss"]
 # 試し：aws-lc-rs を AWS-LC の FIPS 版（aws-lc-fips-sys）に切り替える。ビルドに Go と CMake が要る
 fips = ["aws-lc-rs/fips", "mldsa-lc/fips"]
 
@@ -90,6 +99,9 @@ opt-level = 3
 [profile.dev.package.keccak]
 opt-level = 3
 [profile.dev.package.shake]
+opt-level = 3
+# LMS の鍵の生成と読み込み（木全体の計算）も、最適化しないと遅い
+[profile.dev.package.lms-signature]
 opt-level = 3
 # SLH-DSA の総称型のコード（Sha2_256s などの具体化）は pqctsa の側でコンパイルされるので、pqctsa も最適化する。
 # 最適化しないと 192・256 の署名が 1 件に数分かかる（tests/shake_slhdsa.rs）

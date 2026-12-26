@@ -1,4 +1,5 @@
-# イメージを作るのに要るのは Cargo.toml・Cargo.lock・src・pqhsm・mldsa-lc だけ
+# イメージを作るのに要るのは Cargo.toml・Cargo.lock・src と、ワークスペースの部品（pqhsm・mldsa-lc・p11-hss）だけ。
+# ワークスペースに部品を足したら、ここと Dockerfile の COPY にも足す（CI の Docker のビルドで確かめる）
 *
 !Cargo.toml
 !Cargo.lock
@@ -8,3 +9,5 @@
 !pqhsm/build.rs
 !mldsa-lc/Cargo.toml
 !mldsa-lc/src/
+!p11-hss/Cargo.toml
+!p11-hss/src/

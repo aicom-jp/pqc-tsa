@@ -122,6 +122,21 @@ pub struct PolicyConfig {
     /// HSM でのコンポジットの鍵の持ち方（`pair`：方式1、`native`：方式2）。コンポジットで hsm_key のときだけ
     #[serde(default)]
     pub hsm_composite: Option<CompositeKeyMode>,
+    /// HSS/LMS の鍵ファイル（`key`）の状態ファイル（次に使う葉の番号）。HSS-LMS を key で使うときに要る。
+    /// 鍵を作ったとき（`pqctsa lms-keygen`）の状態ファイルを指定する。**バックアップから戻してはならない**
+    #[serde(default)]
+    pub lms_state: Option<PathBuf>,
+    /// HSS/LMS の鍵ファイルで、一度に予約する葉の数（既定 100）。状態ファイルへの書き込みはこの数ごとに 1 回で、
+    /// 再起動のたびに最大でこの数の葉を捨てる
+    #[serde(default)]
+    pub lms_reserve: Option<u64>,
+    /// XMSS・XMSS^MT の鍵ファイル（`key`）の状態ファイル（次に使う番号）。XMSS・XMSSMT を key で使うときに要る。
+    /// 鍵を作ったとき（`pqctsa xmss-keygen`）の状態ファイルを指定する。**バックアップから戻してはならない**
+    #[serde(default)]
+    pub xmss_state: Option<PathBuf>,
+    /// XMSS の鍵ファイルで、一度に予約する番号の数（既定 100）
+    #[serde(default)]
+    pub xmss_reserve: Option<u64>,
     /// TSA 証明書（DER）
     pub cert: PathBuf,
     /// 中間 CA 証明書（DER）。TSA 証明書の発行元から順に、ルートの直下まで
@@ -171,6 +186,77 @@ pub enum CompositeKeyMode {
     Native,
 }
 
+/// XMSS の設定：`xmss` 機能がなければ発行に使えない。鍵ファイルで使うなら xmss_state が要り、
+/// ほかでは xmss_state・xmss_reserve を書けない
+fn check_xmss(pol: &PolicyConfig) -> anyhow::Result<()> {
+    let is_xmss = matches!(pol.algorithm, Algorithm::Xmss | Algorithm::XmssMt);
+    if pol.algorithm.verify_only() {
+        bail!(
+            "ポリシー {} の {} は検証だけに対応しています（発行するには xmss 機能を付けてビルドしてください）",
+            pol.oid,
+            pol.algorithm.name()
+        );
+    }
+    if is_xmss && pol.key.is_some() && pol.xmss_state.is_none() {
+        bail!(
+            "ポリシー {} は XMSS の鍵ファイルを使うので xmss_state（状態ファイル）を書いてください",
+            pol.oid
+        );
+    }
+    if (pol.xmss_state.is_some() || pol.xmss_reserve.is_some()) && (!is_xmss || pol.key.is_none()) {
+        bail!(
+            "ポリシー {} の xmss_state・xmss_reserve は、XMSS・XMSSMT を key（鍵ファイル）で使うときだけ書けます",
+            pol.oid
+        );
+    }
+    Ok(())
+}
+
+/// 状態のある署名（HSS-LMS・XMSS・XMSSMT）の同じ鍵ファイルを、2 つのポリシーで使わない。
+/// ポリシーごとに別の状態ファイルを書くと、それぞれが同じ番号から使い、ワンタイムの鍵を 2 回使うため。
+/// パスは、ファイルがあれば実際の場所（`canonicalize`）で比べる（書き方の違う同じファイルも見つける）
+fn check_stateful_key_files(policies: &[PolicyConfig]) -> anyhow::Result<()> {
+    let mut seen: Vec<(PathBuf, &str)> = vec![];
+    for pol in policies {
+        let stateful = matches!(
+            pol.algorithm,
+            Algorithm::HssLms | Algorithm::Xmss | Algorithm::XmssMt
+        );
+        let Some(key) = pol.key.as_ref().filter(|_| stateful) else {
+            continue;
+        };
+        let real = std::fs::canonicalize(key).unwrap_or_else(|_| key.clone());
+        if let Some((_, other)) = seen.iter().find(|(p, _)| *p == real) {
+            bail!(
+                "ポリシー {other} と {} が同じ鍵ファイルを使っています: {}（状態のある署名の鍵は 1 つのポリシーだけで使ってください。同じ番号を 2 回使うおそれがあります）",
+                pol.oid,
+                key.display()
+            );
+        }
+        seen.push((real, &pol.oid));
+    }
+    Ok(())
+}
+
+/// HSS-LMS の状態ファイルの設定：鍵ファイルで使うなら lms_state が要り、ほかでは lms_state・lms_reserve を書けない
+fn check_lms(pol: &PolicyConfig) -> anyhow::Result<()> {
+    if pol.algorithm == Algorithm::HssLms && pol.key.is_some() && pol.lms_state.is_none() {
+        bail!(
+            "ポリシー {} は HSS-LMS の鍵ファイルを使うので lms_state（状態ファイル）を書いてください",
+            pol.oid
+        );
+    }
+    if (pol.lms_state.is_some() || pol.lms_reserve.is_some())
+        && (pol.algorithm != Algorithm::HssLms || pol.key.is_none())
+    {
+        bail!(
+            "ポリシー {} の lms_state・lms_reserve は、HSS-LMS を key（鍵ファイル）で使うときだけ書けます",
+            pol.oid
+        );
+    }
+    Ok(())
+}
+
 impl Config {
     /// 読み込んで、相対パスを設定ファイルの置き場所からのパスに直す。
     ///
@@ -180,6 +266,9 @@ impl Config {
     /// - ポリシーに key と hsm_key の両方がある、またはどちらもないとき
     /// - hsm_key を使うのに \[hsm\] がないとき
     /// - hsm_composite を、コンポジットを hsm_key で使う以外のポリシーに書いたとき
+    /// - HSS-LMS を鍵ファイルで使うのに lms_state がないとき、またはそれ以外のポリシーに lms_state・lms_reserve を書いたとき
+    /// - XMSS・XMSSMT を鍵ファイルで使うのに xmss_state がないとき、またはそれ以外のポリシーに xmss_state・xmss_reserve を書いたとき
+    /// - 状態のある署名（HSS-LMS・XMSS・XMSSMT）の同じ鍵ファイルを、2 つのポリシーで使ったとき
     /// - include_certs = "root" なのに root がないとき
     /// - ポリシーが 1 つもないとき
     /// - tsa.enable_algorithms に、明示しなくても使える方式を書いたとき
@@ -228,8 +317,16 @@ impl Config {
                         pol.oid
                     );
                 }
+                check_lms(pol)?;
+                check_xmss(pol)?;
                 if let Some(k) = &mut pol.key {
                     fix(k);
+                }
+                if let Some(s) = &mut pol.lms_state {
+                    fix(s);
+                }
+                if let Some(s) = &mut pol.xmss_state {
+                    fix(s);
                 }
                 fix(&mut pol.cert);
                 pol.chain.iter_mut().for_each(fix);
@@ -246,6 +343,7 @@ impl Config {
             if cfg.policies.is_empty() {
                 bail!("ポリシーが 1 つもありません");
             }
+            check_stateful_key_files(&cfg.policies)?;
             for a in &cfg.tsa.enable_algorithms {
                 if !a.needs_explicit_enable() {
                     bail!(

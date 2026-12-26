@@ -127,6 +127,61 @@ fn issue(cfg: &Path, name: &str, opts: &[&str]) -> PathBuf {
     tsr
 }
 
+/// 採番の状態ファイルの片方の枠が読めないときは、注意を表示し、1 回分の予約を飛ばして発行を続ける
+#[test]
+fn torn_serial_slot_warns_and_skips() {
+    let cfg = config("torn-serial-slot", "");
+    let dir = cfg.parent().unwrap();
+    let data = dir.join("data.txt");
+    fs::write(&data, b"hello").unwrap();
+    let tsq = dir.join("q.tsq");
+    expect(
+        0,
+        bin()
+            .args(["query", "-data"])
+            .arg(&data)
+            .arg("-out")
+            .arg(&tsq),
+    );
+    let reply = |name: &str| {
+        let (_, err) = expect(
+            0,
+            bin()
+                .args(["reply", "-config"])
+                .arg(&cfg)
+                .arg("-queryfile")
+                .arg(&tsq)
+                .arg("-out")
+                .arg(dir.join(name)),
+        );
+        err
+    };
+    let err = reply("1.tsr");
+    assert!(
+        !err.contains("注意"),
+        "両方の枠が読めるときは注意を出さない: {err}"
+    );
+    // 1 つ目の枠を壊す（チェックサムが合わなくなる）
+    let state = dir.join("serial.state");
+    let mut bytes = fs::read(&state).unwrap();
+    for b in &mut bytes[..16] {
+        *b ^= 0xff;
+    }
+    fs::write(&state, &bytes).unwrap();
+    let err = reply("2.tsr");
+    assert!(
+        err.contains("注意：採番の状態ファイルの 2 つの枠の片方が読めません")
+            && err.contains("1 回分の予約を飛ばして続けます"),
+        "{err}"
+    );
+    // 起動のときに壊れた枠を書き直すので、次は注意が出ない
+    let err = reply("3.tsr");
+    assert!(
+        !err.contains("注意"),
+        "書き直した後は両方の枠が読める: {err}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // query
 // ---------------------------------------------------------------------------
@@ -1261,7 +1316,6 @@ fn pqhsm_init_token_helper() {
 
 /// 一時フォルダに pqhsm のトークンを作って初期化し、子プロセスに渡す環境変数を返す
 fn new_pqhsm_token(module: &str) -> [(&'static str, String); 5] {
-    let token_dir = tmp("hsm-token");
     let seed = format!(
         "{:x}{:x}",
         std::process::id(),
@@ -1270,6 +1324,8 @@ fn new_pqhsm_token(module: &str) -> [(&'static str, String); 5] {
             .unwrap()
             .as_nanos()
     );
+    // 試験が並んで動いても、トークンの置き場所は別にする
+    let token_dir = tmp(&format!("hsm-token-{seed}"));
     let (so_pin, pin) = (format!("so-{seed}"), format!("user-{seed}"));
     let envs = [
         ("PQHSM_DIR", token_dir.display().to_string()),
@@ -1399,4 +1455,245 @@ fn help_for_every_subcommand() {
     }
     let (out, _) = expect(0, bin().arg("-V"));
     assert!(out.starts_with("pqctsa "), "{out}");
+}
+
+/// HSS/LMS を疑似 HSM（pqhsm）で：hsm-keygen --lms-levels で鍵を作り、別々のプロセスの stamp で発行する。
+/// HSM の残りの回数はトークンのファイルに残るので、プロセスをまたいでも同じ葉を使わない（前から順に使う）。
+/// pqhsm を作っていなければ（cargo build --release -p pqhsm）飛ばす
+#[cfg(all(feature = "lms", feature = "slh-dsa"))]
+#[test]
+fn hsm_hss_stamps_across_processes_with_pqhsm() {
+    let Some(module) = pqhsm_module() else {
+        eprintln!("pqhsm のモジュールがないので HSS の hsm-keygen の試験を飛ばします");
+        return;
+    };
+    let module = module.display().to_string().replace('\\', "/");
+    let envs = new_pqhsm_token(&module);
+    let slash = |p: &Path| p.display().to_string().replace('\\', "/");
+    let dir = tmp("hsm-hss-work");
+    let spki_path = dir.join("hss.spki.der");
+    let hsm_section = format!(
+        "[hsm]\nmodule = \"{module}\"\ntoken_label = \"pqctsa-cli\"\npin_env = \"PQCTSA_CLI_TEST_PIN\"\n"
+    );
+    let keygen_cfg = config("hsm-hss-keygen", &hsm_section);
+    let (stdout, _) = expect(
+        0,
+        bin()
+            .args(["hsm-keygen", "--config"])
+            .arg(&keygen_cfg)
+            .args(["--label", "cli-hss", "--lms-levels", "H5/W8,H5/W8", "--out"])
+            .arg(&spki_path)
+            .envs(envs.clone()),
+    );
+    assert!(
+        stdout.contains("ラベル cli-hss、HSS-LMS H5/W8,H5/W8"),
+        "{stdout}"
+    );
+    // --lms-levels は --algorithm と一緒には使えない
+    expect(
+        64,
+        bin()
+            .args(["hsm-keygen", "--config"])
+            .arg(&keygen_cfg)
+            .args([
+                "--label",
+                "x",
+                "--lms-levels",
+                "H5/W8",
+                "--algorithm",
+                "ML-DSA-65",
+                "--out",
+            ])
+            .arg(dir.join("x.der"))
+            .envs(envs.clone()),
+    );
+
+    let cert = dir.join("hss.der");
+    issue_hss_tsa_cert(&spki_path, &cert);
+    let cfg = config(
+        "hsm-hss",
+        &format!(
+            "[[policy]]\noid = \"0.1.2.8.7\"\nalgorithm = \"HSS-LMS\"\nhsm_key = \"cli-hss\"\ncert = \"{}\"\nroot = \"{}\"\n{hsm_section}",
+            slash(&cert),
+            pki("slhdsa/root.der").replace('\\', "/")
+        ),
+    );
+    let dir = cfg.parent().unwrap();
+    fs::write(dir.join("data.txt"), "HSS on pqhsm").unwrap();
+    let mut leaves = vec![];
+    for i in 0..3 {
+        let (tsq, tsr) = (dir.join(format!("{i}.tsq")), dir.join(format!("{i}.tsr")));
+        expect(
+            0,
+            bin()
+                .args(["query", "--data"])
+                .arg(dir.join("data.txt"))
+                .args(["--tspolicy", "0.1.2.8.7", "--cert", "--out"])
+                .arg(&tsq),
+        );
+        // 1 回ごとに別のプロセス（HSM に接続し直す）
+        let (out, _) = expect(
+            0,
+            bin()
+                .args(["stamp", "--config"])
+                .arg(&cfg)
+                .arg("--in")
+                .arg(&tsq)
+                .arg("--out")
+                .arg(&tsr)
+                .envs(envs.clone()),
+        );
+        assert!(out.contains("ポリシー 0.1.2.8.7"), "{out}");
+        let (out, _) = expect(
+            0,
+            bin()
+                .args(["verify", "--in"])
+                .arg(&tsr)
+                .arg("--queryfile")
+                .arg(&tsq)
+                .arg("--CAfile")
+                .arg(pki("slhdsa/root.der")),
+        );
+        assert!(out.contains("HSS-LMS"), "{out}");
+        leaves.push(hss_leaf(&tsr));
+    }
+    assert_eq!(
+        leaves,
+        [(0, 0), (0, 1), (0, 2)],
+        "プロセスをまたいで葉を前から順に使う"
+    );
+}
+
+/// 公開鍵（SPKI の DER）に、試験用の SLH-DSA のルートで HSS の TSA 証明書を発行する
+#[cfg(all(feature = "lms", feature = "slh-dsa"))]
+fn issue_hss_tsa_cert(spki_path: &Path, cert: &Path) {
+    issue_stateful_tsa_cert(pqctsa::signer::Algorithm::HssLms, spki_path, cert);
+}
+
+/// 公開鍵（SPKI の DER）に、試験用の SLH-DSA のルートで状態のある署名（HSS・XMSS）の TSA 証明書を発行する
+#[cfg(all(any(feature = "lms", feature = "xmss"), feature = "slh-dsa"))]
+fn issue_stateful_tsa_cert(alg: pqctsa::signer::Algorithm, spki_path: &Path, cert: &Path) {
+    use pqctsa::{
+        certgen::issue_tsa_cert,
+        signer::{Algorithm, load_signer},
+    };
+    let spki = spki::SubjectPublicKeyInfoOwned::from_der(&fs::read(spki_path).unwrap()).unwrap();
+    let root = Certificate::from_der(&fs::read(pki("slhdsa/root.der")).unwrap()).unwrap();
+    let p8 = pem_rfc7468::decode_vec(&fs::read(pki("slhdsa/root.key")).unwrap())
+        .unwrap()
+        .1;
+    let ca = load_signer(Algorithm::SlhDsaSha2_256s, &p8).unwrap();
+    let der = issue_tsa_cert(&root, ca.as_ref(), alg, spki.subject_public_key.raw_bytes()).unwrap();
+    fs::write(cert, der).unwrap();
+}
+
+/// 応答の HSS の署名（2 層、どちらも H5/W8）の、（上の層の q, 下の層の q）
+#[cfg(all(feature = "lms", feature = "slh-dsa"))]
+fn hss_leaf(tsr: &Path) -> (u32, u32) {
+    use pqctsa::{asn1::TimeStampResp, lms};
+    let resp = TimeStampResp::from_der(&fs::read(tsr).unwrap()).unwrap();
+    let sd: cms::signed_data::SignedData =
+        resp.time_stamp_token.unwrap().content.decode_as().unwrap();
+    let sig = sd.signer_infos.0.as_slice()[0]
+        .signature
+        .as_bytes()
+        .to_vec();
+    let at = |i: usize| u32::from_be_bytes(sig[i..i + 4].try_into().unwrap());
+    let p = lms::LmsParam::parse("H5/W8").unwrap();
+    (at(4), at(4 + p.sig_len() + lms::LMS_PUBLIC_KEY_LEN))
+}
+
+/// XMSS を疑似 HSM（pqhsm）で：hsm-keygen --xmss-param で鍵を作り、別々のプロセスの stamp で発行する。
+/// 次に使う番号はトークンのファイルに残るので、プロセスをまたいでも同じ番号を使わない（前から順に使う）。
+/// pqhsm を作っていなければ（cargo build --release -p pqhsm）飛ばす
+#[cfg(all(feature = "xmss", feature = "slh-dsa"))]
+#[test]
+fn hsm_xmss_stamps_across_processes_with_pqhsm() {
+    use pqctsa::asn1::TimeStampResp;
+    let Some(module) = pqhsm_module() else {
+        eprintln!("pqhsm のモジュールがないので XMSS の hsm-keygen の試験を飛ばします");
+        return;
+    };
+    let module = module.display().to_string().replace('\\', "/");
+    let envs = new_pqhsm_token(&module);
+    let slash = |p: &Path| p.display().to_string().replace('\\', "/");
+    let dir = tmp("hsm-xmss-work");
+    let spki_path = dir.join("xmss.spki.der");
+    let hsm_section = format!(
+        "[hsm]\nmodule = \"{module}\"\ntoken_label = \"pqctsa-cli\"\npin_env = \"PQCTSA_CLI_TEST_PIN\"\n"
+    );
+    let keygen_cfg = config("hsm-xmss-keygen", &hsm_section);
+    let keygen = |label: &str, param: &str, out: &Path| {
+        let mut c = bin();
+        c.args(["hsm-keygen", "--config"])
+            .arg(&keygen_cfg)
+            .args(["--label", label, "--xmss-param", param, "--out"])
+            .arg(out)
+            .envs(envs.clone());
+        c
+    };
+    let (stdout, _) = expect(0, &mut keygen("cli-xmss", "XMSS-SHA2_10_256", &spki_path));
+    assert!(stdout.contains("ラベル cli-xmss"), "{stdout}");
+    assert!(stdout.contains("XMSS-SHA2_10_256"), "{stdout}");
+    // 知らない組
+    let (_, err) = expect(
+        1,
+        &mut keygen("cli-x", "XMSS-SHA2_11_256", &dir.join("x.der")),
+    );
+    assert!(err.contains("XMSS-SHA2_11_256"), "{err}");
+
+    let cert = dir.join("xmss.der");
+    issue_stateful_tsa_cert(pqctsa::signer::Algorithm::Xmss, &spki_path, &cert);
+    let cfg = config(
+        "hsm-xmss",
+        &format!(
+            "[[policy]]\noid = \"0.1.2.10.8\"\nalgorithm = \"XMSS\"\nhsm_key = \"cli-xmss\"\ncert = \"{}\"\nroot = \"{}\"\n{hsm_section}",
+            slash(&cert),
+            pki("slhdsa/root.der").replace('\\', "/")
+        ),
+    );
+    let dir = cfg.parent().unwrap();
+    fs::write(dir.join("data.txt"), "XMSS on pqhsm").unwrap();
+    let mut idx = vec![];
+    for i in 0..3 {
+        let (tsq, tsr) = (dir.join(format!("{i}.tsq")), dir.join(format!("{i}.tsr")));
+        expect(
+            0,
+            bin()
+                .args(["query", "--data"])
+                .arg(dir.join("data.txt"))
+                .args(["--tspolicy", "0.1.2.10.8", "--cert", "--out"])
+                .arg(&tsq),
+        );
+        // 1 回ごとに別のプロセス（HSM に接続し直す）
+        expect(
+            0,
+            bin()
+                .args(["stamp", "--config"])
+                .arg(&cfg)
+                .arg("--in")
+                .arg(&tsq)
+                .arg("--out")
+                .arg(&tsr)
+                .envs(envs.clone()),
+        );
+        let (out, _) = expect(
+            0,
+            bin()
+                .args(["verify", "--in"])
+                .arg(&tsr)
+                .arg("--queryfile")
+                .arg(&tsq)
+                .arg("--CAfile")
+                .arg(pki("slhdsa/root.der")),
+        );
+        assert!(out.contains("XMSS-SHA2_10_256"), "{out}");
+        // XMSS の署名の先頭 4 バイトが番号
+        let resp = TimeStampResp::from_der(&fs::read(&tsr).unwrap()).unwrap();
+        let sd: cms::signed_data::SignedData =
+            resp.time_stamp_token.unwrap().content.decode_as().unwrap();
+        let sig = sd.signer_infos.0.as_slice()[0].signature.as_bytes();
+        idx.push(u32::from_be_bytes(sig[..4].try_into().unwrap()));
+    }
+    assert_eq!(idx, [0, 1, 2], "プロセスをまたいで番号を前から順に使う");
 }

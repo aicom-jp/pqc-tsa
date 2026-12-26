@@ -35,8 +35,8 @@ for a in bcprov bcpkix bcutil; do
     mv "$jar.tmp" "$jar"
   fi
 done
-SEP=":"; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) SEP=";";; esac
-CP="$BC_DIR/bcprov-jdk18on-$BC_VERSION.jar$SEP$BC_DIR/bcpkix-jdk18on-$BC_VERSION.jar$SEP$BC_DIR/bcutil-jdk18on-$BC_VERSION.jar"
+. scripts/bc-classpath.sh
+CP=$(bc_classpath "$BC_DIR" "$BC_VERSION") || { echo "BC の jar がそろっていません: $BC_DIR"; exit 1; }
 J=(java -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -cp "$CP" scripts/bc-interop/BcInterop.java)
 bc() { "${J[@]}" "$@" 2>&1 | grep -v "^ノート:\|^Note:"; return "${PIPESTATUS[0]}"; }
 
@@ -73,7 +73,7 @@ run2 config/tsa.test.toml 0.1.2.1.3 sha512 $PKI/root.pem $PKI/inter.pem ml-dsa-4
 run2 config/tsa.test.toml 0.1.2.1.1 sha512 $PKI/root.pem $PKI/inter.pem ml-dsa-65
 run2 config/tsa.test.toml 0.1.2.1.2 sha512 $PKI/root.pem $PKI/inter.pem ml-dsa-87
 run2 config/tsa.test-slhdsa.toml 0.1.2.1.4 sha256 testdata/pki/slhdsa/root.pem - slh-dsa-128s
-# CRYPTREC 暗号リストの改定案（2026年10月の意見募集）の PQC リストに載る SLH-DSA-192・256（SHA2・SHAKE）と SHAKE-128s（digestAlgorithm が SHAKE128・SHAKE256）
+# CRYPTREC 暗号リスト（2026年12月25日改定）の PQC リスト（表2）に載る SLH-DSA-192・256（SHA2・SHAKE）と SHAKE-128s（digestAlgorithm が SHAKE128・SHAKE256）
 i=0
 for n in sha2-192s shake-192s sha2-256s shake-256s shake-128s; do
   i=$((i+1))

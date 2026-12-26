@@ -13,6 +13,7 @@ use ml_dsa::{Keypair, MlDsa44, MlDsa65, MlDsa87, MlDsaParams};
 use pqctsa::{
     composite::{CompositeAlg, CompositeSigningKey, Curve, MlDsaLevel},
     hsm::comp_sig,
+    lms::{HssPrivateKey, LmsParam},
 };
 use zeroize::Zeroizing;
 
@@ -176,7 +177,15 @@ pub enum KeyKind {
     Ed25519,
     Rsa(usize),
     Composite(CompositeAlg),
+    /// HSS/LMS（層の型は秘密鍵の中身にある）
+    Hss,
+    /// XMSS（false）・XMSS^MT（true）。組は秘密鍵の中身にある
+    Xmss(bool),
 }
+
+/// XMSS・XMSS^MT の秘密鍵の、次に使う番号（u64、リトルエンディアン 8 バイト）。PKCS#11 には XMSS の残りの回数の
+/// 属性がないので、pqhsm だけのベンダー定義の属性に置く（読み出しはできるが、書き換えはできない）
+pub const CKA_PQHSM_XMSS_NEXT: CK_ATTRIBUTE_TYPE = comp_sig::VENDOR_BASE | 0x0001;
 
 pub fn mldsa_level(p: CK_ULONG) -> Rv<MlDsaLevel> {
     match p {
@@ -230,6 +239,9 @@ pub fn key_kind(
             4096 => Ok(KeyKind::Rsa(4096)),
             _ => Err(CKR_KEY_SIZE_RANGE),
         },
+        CKK_HSS => Ok(KeyKind::Hss),
+        CKK_XMSS => Ok(KeyKind::Xmss(false)),
+        CKK_XMSSMT => Ok(KeyKind::Xmss(true)),
         comp_sig::CKK_COMP_SIG => {
             let alg = comp_sig::from_parameter_set(parameter_set.ok_or(CKR_TEMPLATE_INCOMPLETE)?)
                 .ok_or(CKR_PARAMETER_SET_NOT_SUPPORTED)?;
@@ -401,9 +413,82 @@ fn rsa_attrs(pub_der: &[u8], bits: usize) -> Rv<Vec<(CK_ATTRIBUTE_TYPE, Vec<u8>)
     ])
 }
 
+/// HSS/LMS の鍵を作る。`levels` は（LMS の型, LM-OTS の型）を上の層から。
+/// 秘密の値は pqctsa の鍵ファイルと同じ形（PKCS#8）。木の高さは pqctsa の鍵ファイルと同じく 1 層 10 まで。
+pub fn generate_hss(levels: &[(CK_ULONG, CK_ULONG)]) -> Rv<(Generated, u64)> {
+    let params = levels
+        .iter()
+        // CK_ULONG は Windows では u32、ほかでは u64
+        .map(
+            #[allow(clippy::useless_conversion)]
+            |(l, o)| {
+                let l = u32::try_from(*l).map_err(|_| CKR_ATTRIBUTE_VALUE_INVALID)?;
+                let o = u32::try_from(*o).map_err(|_| CKR_ATTRIBUTE_VALUE_INVALID)?;
+                LmsParam::new(l, o).map_err(|_| CKR_ATTRIBUTE_VALUE_INVALID)
+            },
+        )
+        .collect::<Rv<Vec<_>>>()?;
+    let key = HssPrivateKey::generate(&params).map_err(|_| CKR_ATTRIBUTE_VALUE_INVALID)?;
+    let pk = key.public_key().map_err(|_| CKR_FUNCTION_FAILED)?;
+    let secret = key.to_pkcs8_der().map_err(|_| CKR_FUNCTION_FAILED)?;
+    let arr = |f: fn(&LmsParam) -> u32| -> Vec<u8> {
+        params
+            .iter()
+            .flat_map(|p| ulong_bytes(CK_ULONG::from(f(p))))
+            .collect()
+    };
+    let n = CK_ULONG::try_from(params.len()).map_err(|_| CKR_ATTRIBUTE_VALUE_INVALID)?;
+    Ok((
+        Generated {
+            key_type: CKK_HSS,
+            public_attrs: vec![
+                (CKA_HSS_LEVELS, ulong_bytes(n)),
+                (
+                    CKA_HSS_LMS_TYPE,
+                    ulong_bytes(CK_ULONG::from(params[0].lms_type)),
+                ),
+                (
+                    CKA_HSS_LMOTS_TYPE,
+                    ulong_bytes(CK_ULONG::from(params[0].ots_type)),
+                ),
+                (CKA_HSS_LMS_TYPES, arr(|p| p.lms_type)),
+                (CKA_HSS_LMOTS_TYPES, arr(|p| p.ots_type)),
+            ],
+            public_only: vec![(CKA_VALUE, pk)],
+            secret,
+        },
+        key.capacity(),
+    ))
+}
+
+/// XMSS・XMSS^MT の鍵を作る。`parameter_set` は RFC 8391・SP 800-208 の番号（公開鍵のテンプレートの
+/// CKA_PARAMETER_SET）。秘密の値は pqctsa の鍵ファイルと同じ形（PKCS#8）。いちばん上の木を計算するので、
+/// 1 層の高さが 20 の組は時間がかかる。返すのは（作ったもの, 容量）
+pub fn generate_xmss(mt: bool, parameter_set: CK_ULONG) -> Rv<(Generated, u64)> {
+    use pqctsa::xmss::{XmssParam, XmssPrivateKey, XmssTrees};
+    // CK_ULONG は Windows では u32、ほかでは u64
+    #[allow(clippy::useless_conversion)]
+    let oid = u32::try_from(parameter_set).map_err(|_| CKR_PARAMETER_SET_NOT_SUPPORTED)?;
+    let param = XmssParam::from_oid(mt, oid).ok_or(CKR_PARAMETER_SET_NOT_SUPPORTED)?;
+    let key = XmssPrivateKey::generate(param).map_err(|_| CKR_FUNCTION_FAILED)?;
+    let secret = key.to_pkcs8_der().map_err(|_| CKR_FUNCTION_FAILED)?;
+    let pk = XmssTrees::new(key).public_key().to_vec();
+    Ok((
+        Generated {
+            key_type: if mt { CKK_XMSSMT } else { CKK_XMSS },
+            public_attrs: vec![(CKA_PARAMETER_SET, ulong_bytes(parameter_set))],
+            public_only: vec![(CKA_VALUE, pk)],
+            secret,
+        },
+        param.capacity_u64(),
+    ))
+}
+
 /// 鍵を作る。`kind` はテンプレートから決めたもの。
 pub fn generate(kind: KeyKind) -> Rv<Generated> {
     match kind {
+        // 層の型が要るので generate_hss で作る。XMSS は generate_xmss で作る
+        KeyKind::Hss | KeyKind::Xmss(_) => Err(CKR_TEMPLATE_INCOMPLETE),
         KeyKind::MlDsa(level) => {
             let seed = random::<32>()?;
             let pk = mldsa_public_level(level, &seed);
@@ -495,6 +580,10 @@ pub enum SignMech {
     Ecdsa,
     Eddsa,
     Rsa(&'static dyn RsaEncoding),
+    /// HSS/LMS（引数なし。状態はトークンのファイルの CKA_HSS_KEYS_REMAINING）
+    Hss,
+    /// XMSS・XMSS^MT（引数なし。状態はトークンのファイルの CKA_PQHSM_XMSS_NEXT）
+    Xmss,
 }
 
 /// 機構と鍵の組み合わせを検査する（引数は別に読む）。
@@ -504,6 +593,9 @@ pub fn check_mechanism(kind: KeyKind, mech: CK_MECHANISM_TYPE) -> Rv<()> {
         (KeyKind::MlDsa(_), CKM_ML_DSA)
             | (KeyKind::SlhDsa(_), CKM_SLH_DSA)
             | (KeyKind::Composite(_), comp_sig::CKM_COMP_SIG)
+            | (KeyKind::Hss, CKM_HSS)
+            | (KeyKind::Xmss(false), CKM_XMSS)
+            | (KeyKind::Xmss(true), CKM_XMSSMT)
             | (KeyKind::Ec(Curve::P256), CKM_ECDSA_SHA256)
             | (KeyKind::Ec(Curve::P384), CKM_ECDSA_SHA384)
             | (KeyKind::Ec(Curve::P521), CKM_ECDSA_SHA512)
@@ -631,7 +723,7 @@ pub fn sign(kind: KeyKind, mech: &SignMech, secret: &[u8], data: &[u8]) -> Rv<Ve
 }
 
 /// 署名に使える機構
-pub const SIGN_MECHANISMS: [CK_MECHANISM_TYPE; 11] = [
+pub const SIGN_MECHANISMS: [CK_MECHANISM_TYPE; 14] = [
     CKM_ML_DSA,
     CKM_SLH_DSA,
     CKM_ECDSA_SHA256,
@@ -643,16 +735,22 @@ pub const SIGN_MECHANISMS: [CK_MECHANISM_TYPE; 11] = [
     CKM_SHA256_RSA_PKCS_PSS,
     CKM_SHA384_RSA_PKCS_PSS,
     comp_sig::CKM_COMP_SIG,
+    CKM_HSS,
+    CKM_XMSS,
+    CKM_XMSSMT,
 ];
 
 /// 鍵の生成の機構と、作る鍵の型
-pub const KEYGEN_MECHANISMS: [(CK_MECHANISM_TYPE, CK_KEY_TYPE); 6] = [
+pub const KEYGEN_MECHANISMS: [(CK_MECHANISM_TYPE, CK_KEY_TYPE); 9] = [
     (CKM_ML_DSA_KEY_PAIR_GEN, CKK_ML_DSA),
     (CKM_SLH_DSA_KEY_PAIR_GEN, CKK_SLH_DSA),
     (CKM_EC_KEY_PAIR_GEN, CKK_EC),
     (CKM_EC_EDWARDS_KEY_PAIR_GEN, CKK_EC_EDWARDS),
     (CKM_RSA_PKCS_KEY_PAIR_GEN, CKK_RSA),
     (comp_sig::CKM_COMP_SIG_KEY_PAIR_GEN, comp_sig::CKK_COMP_SIG),
+    (CKM_HSS_KEY_PAIR_GEN, CKK_HSS),
+    (CKM_XMSS_KEY_PAIR_GEN, CKK_XMSS),
+    (CKM_XMSSMT_KEY_PAIR_GEN, CKK_XMSSMT),
 ];
 
 /// PSS の引数が設計 5 章の組み合わせか
